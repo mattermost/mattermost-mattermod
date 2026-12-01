@@ -24,7 +24,6 @@ type IssuesService interface {
 	AddAssignees(ctx context.Context, owner, repo string, number int, assignees []string) (*github.Issue, *github.Response, error)
 	AddLabelsToIssue(ctx context.Context, owner string, repo string, number int, labels []string) ([]*github.Label, *github.Response, error)
 	CreateComment(ctx context.Context, owner string, repo string, number int, body github.IssueCommentRequest) (*github.IssueComment, *github.Response, error)
-	DeleteComment(ctx context.Context, owner string, repo string, commentID int64) (*github.Response, error)
 	Get(ctx context.Context, owner string, repo string, number int) (*github.Issue, *github.Response, error)
 	ListByRepo(ctx context.Context, owner string, repo string, opts *github.IssueListByRepoOptions) ([]*github.Issue, *github.Response, error)
 	ListComments(ctx context.Context, owner string, repo string, number int, opts *github.IssueListCommentsOptions) ([]*github.IssueComment, *github.Response, error)
@@ -34,16 +33,10 @@ type IssuesService interface {
 }
 
 type GitService interface {
-	CreateRef(ctx context.Context, owner string, repo string, body github.CreateRef) (*github.Reference, *github.Response, error)
-	DeleteRef(ctx context.Context, owner string, repo string, ref string) (*github.Response, error)
 	GetRef(ctx context.Context, owner string, repo string, ref string) (*github.Reference, *github.Response, error)
-	GetCommit(ctx context.Context, owner string, repo string, ref string) (*github.Commit, *github.Response, error)
-	ListMatchingRefs(ctx context.Context, owner string, repo string, ref string) ([]*github.Reference, *github.Response, error)
 }
 
 type OrganizationsService interface {
-	GetOrgMembership(ctx context.Context, user, org string) (*github.Membership, *github.Response, error)
-	IsMember(ctx context.Context, org, user string) (bool, *github.Response, error)
 	ListMembers(ctx context.Context, org string, opts *github.ListMembersOptions) ([]*github.User, *github.Response, error)
 }
 
@@ -62,11 +55,8 @@ type PullRequestsService interface {
 type RepositoriesService interface {
 	CreateStatus(ctx context.Context, owner, repo, ref string, status github.RepoStatus) (*github.RepoStatus, *github.Response, error)
 	Get(ctx context.Context, owner, repo string) (*github.Repository, *github.Response, error)
-	GetBranch(ctx context.Context, owner, repo, branch string, maxRedirects int) (*github.Branch, *github.Response, error)
-	ListBranches(ctx context.Context, owner string, repo string, opts *github.BranchListOptions) ([]*github.Branch, *github.Response, error)
 	GetCombinedStatus(ctx context.Context, owner, repo, ref string, opts *github.ListOptions) (*github.CombinedStatus, *github.Response, error)
 	ListTeams(ctx context.Context, owner string, repo string, opts *github.ListOptions) ([]*github.Team, *github.Response, error)
-	ListStatuses(ctx context.Context, owner, repo, ref string, opts *github.ListOptions) ([]*github.RepoStatus, *github.Response, error)
 }
 
 type TeamsService interface {
