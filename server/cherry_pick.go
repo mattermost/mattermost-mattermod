@@ -380,13 +380,18 @@ func (s *Server) getAssignee(ctx context.Context, newPRNumber int, pr *model.Pul
 			return ""
 		}
 
-		if len(reviewersFromPR) == 0 {
-			mlog.Info("There is no reviews on the original PR to pick a reviewer from", mlog.Int("PR", pr.Number), mlog.String("Repo", pr.RepoName))
+		var reviewers []string
+		for _, review := range reviewersFromPR {
+			if login := review.GetUser().GetLogin(); login != "" {
+				reviewers = append(reviewers, login)
+			}
+		}
+		if len(reviewers) == 0 {
+			mlog.Info("There are no reviewers on the original PR to pick from", mlog.Int("PR", pr.Number), mlog.String("Repo", pr.RepoName))
 			return ""
 		}
 
-		randomReviewer := rand.Intn(len(reviewersFromPR)) // nolint
-		assignee = reviewersFromPR[randomReviewer].GetUser().GetLogin()
+		assignee = reviewers[rand.Intn(len(reviewers))] // nolint
 	}
 
 	return assignee

@@ -432,6 +432,10 @@ func TestGetAssigneeForNonOrgMember(t *testing.T) {
 		"no reviews":          {reviews: []*github.PullRequestReview{}, expected: ""},
 		"one review":          {reviews: []*github.PullRequestReview{{User: &github.User{Login: new("reviewer")}}}, expected: "reviewer"},
 		"review without user": {reviews: []*github.PullRequestReview{{}}, expected: ""},
+		"skips review without user": {
+			reviews:  []*github.PullRequestReview{{}, {User: &github.User{Login: new("reviewer")}}, {}},
+			expected: "reviewer",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
