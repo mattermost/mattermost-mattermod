@@ -27,15 +27,23 @@ func init() {
 func main() {
 	flag.Parse()
 
+	if err := run(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	config, err := server.GetConfig(configFile)
 	if err != nil {
 		mlog.Error("unable to load server config", mlog.Err(err), mlog.String("file", configFile))
-		return
+		return err
 	}
-	if err = server.SetupLogging(config); err != nil {
+	logger, err := server.SetupLogging(config)
+	if err != nil {
 		mlog.Error("unable to configure logging", mlog.Err(err))
-		return
+		return err
 	}
+	defer func() { _ = logger.Shutdown() }()
 
 	// Metrics system
 	metricsProvider := metrics.NewPrometheusProvider()
@@ -47,7 +55,7 @@ func main() {
 	s, err := server.New(config, metricsProvider)
 	if err != nil {
 		mlog.Error("unable to start server", mlog.Err(err))
-		return
+		return err
 	}
 
 	mlog.Info("Starting Mattermod Server")
@@ -62,20 +70,18 @@ func main() {
 
 	c.Start()
 
-	defer func() {
-		mlog.Info("Stopping Mattermod Server")
-
-		c.Stop()
-
-		if err2 := s.Stop(); err2 != nil {
-			mlog.Error("error while shutting down server", mlog.Err(err2))
-			os.Exit(1)
-		}
-	}()
-
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 
 	<-sig
+	mlog.Info("Stopping Mattermod Server")
+
+	c.Stop()
+
+	if err = s.Stop(); err != nil {
+		mlog.Error("error while shutting down server", mlog.Err(err))
+		return err
+	}
 	mlog.Info("Stopped Mattermod Server")
+	return nil
 }

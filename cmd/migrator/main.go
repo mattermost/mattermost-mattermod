@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"os"
 
@@ -25,24 +26,33 @@ func init() {
 func main() {
 	flag.Parse()
 
+	if err := run(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	config, err := server.GetConfig(configFile)
 	if err != nil {
 		mlog.Error("unable to load server config", mlog.Err(err), mlog.String("file", configFile))
-		os.Exit(1)
+		return err
 	}
-	if err = server.SetupLogging(config); err != nil {
+	logger, err := server.SetupLogging(config)
+	if err != nil {
 		mlog.Error("unable to configure logging", mlog.Err(err))
-		os.Exit(1)
+		return err
 	}
+	defer func() { _ = logger.Shutdown() }()
 
 	if migrateVersion == -1 {
 		mlog.Error("Please set \"-migration_version\" flag to the target version")
-		os.Exit(1)
+		return errors.New("migration_version flag not set")
 	}
 
 	err = runMigrations(config.DriverName, config.DataSource, migrateVersion)
 	if err != nil {
 		mlog.Error("Failed to run migrations", mlog.Err(err))
-		os.Exit(1)
+		return err
 	}
+	return nil
 }

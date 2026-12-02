@@ -421,3 +421,25 @@ func TestGetCommand(t *testing.T) {
 	command = getCommand(command)
 	assert.Equal(t, "/cherry-pick release-5.28", command)
 }
+
+func TestGetAssigneeForNonOrgMember(t *testing.T) {
+	pr := &model.PullRequest{RepoOwner: "owner", RepoName: "repo", Number: 1, Username: "contributor"}
+
+	for name, tc := range map[string]struct {
+		reviews  []*github.PullRequestReview
+		expected string
+	}{
+		"no reviews":          {reviews: []*github.PullRequestReview{}, expected: ""},
+		"one review":          {reviews: []*github.PullRequestReview{{User: &github.User{Login: new("reviewer")}}}, expected: "reviewer"},
+		"review without user": {reviews: []*github.PullRequestReview{{}}, expected: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			prs := mocks.NewMockPullRequestsService(ctrl)
+			prs.EXPECT().ListReviews(gomock.Any(), pr.RepoOwner, pr.RepoName, pr.Number, nil).Return(tc.reviews, nil, nil)
+			s := &Server{GithubClient: &GithubClient{PullRequests: prs}}
+
+			assert.Equal(t, tc.expected, s.getAssignee(context.Background(), 2, pr))
+		})
+	}
+}
