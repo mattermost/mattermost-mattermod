@@ -256,13 +256,14 @@ func TestDoCherryPickPassesSourceBranch(t *testing.T) {
 
 	argsFile := filepath.Join(tempDir, "args")
 	tokenFile := filepath.Join(tempDir, "token")
-	t.Setenv("CHERRY_PICK_ARGS_FILE", argsFile)
-	t.Setenv("CHERRY_PICK_TOKEN_FILE", tokenFile)
-	script := `#!/usr/bin/env bash
-printf "%s\n" "$@" > "$CHERRY_PICK_ARGS_FILE"
-printf "%s" "$MATTERMOD_GIT_TOKEN" > "$CHERRY_PICK_TOKEN_FILE"
+	envFile := filepath.Join(tempDir, "env")
+	t.Setenv("MATTERMOD_TEST_SECRET", "must-not-leak")
+	script := fmt.Sprintf(`#!/usr/bin/env bash
+printf "%%s\n" "$@" > %q
+printf "%%s" "$MATTERMOD_GIT_TOKEN" > %q
+env > %q
 echo "cherry-pick-branch: automated-cherry-pick-of-feature-shared-branch-release-5.28"
-`
+`, argsFile, tokenFile, envFile)
 	// #nosec G306 -- the test script must be executable because doCherryPick runs it directly.
 	require.NoError(t, os.WriteFile(filepath.Join(scriptsFolder, "cherry-pick.sh"), []byte(script), 0755))
 
@@ -320,6 +321,11 @@ echo "cherry-pick-branch: automated-cherry-pick-of-feature-shared-branch-release
 	assert.Equal(t, "test-token-repo-name", string(token))
 	assert.Equal(t, []string{"Bearer test-token-repo-name"}, *revoked)
 
+	env, err := os.ReadFile(envFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(env), "MATTERMOD_TEST_SECRET", "the script only gets the git environment")
+	assert.Contains(t, string(env), "GIT_CONFIG_GLOBAL=/dev/null\n")
+
 	for key, want := range map[string]string{
 		"remote.origin.url":   "https://github.com/mattermost/repo-name.git",
 		"remote.upstream.url": "https://github.com/mattermost/repo-name.git",
@@ -334,11 +340,12 @@ echo "cherry-pick-branch: automated-cherry-pick-of-feature-shared-branch-release
 
 func TestDoCherryPickFailsWithoutReportedBranch(t *testing.T) {
 	tempDir := t.TempDir()
-	repoDir := filepath.Join(tempDir, "repos", "repo-name")
+	// A secondary owner's checkout lives under the owner, apart from Config.Org's repo-name.
+	repoDir := filepath.Join(tempDir, "repos", "mattermosttest", "repo-name")
 	require.NoError(t, os.MkdirAll(repoDir, 0755))
 	out, err := exec.Command("git", "-C", repoDir, "init", "-q").CombinedOutput()
 	require.NoError(t, err, string(out))
-	out, err = exec.Command("git", "-C", repoDir, "remote", "add", "origin", "https://github.com/mattermost/repo-name.git").CombinedOutput()
+	out, err = exec.Command("git", "-C", repoDir, "remote", "add", "origin", "https://github.com/mattermosttest/repo-name.git").CombinedOutput()
 	require.NoError(t, err, string(out))
 
 	scriptsFolder := filepath.Join(tempDir, "scripts")
@@ -349,25 +356,62 @@ func TestDoCherryPickFailsWithoutReportedBranch(t *testing.T) {
 	s := Server{
 		Config:       &Config{Org: "mattermost", RepoFolder: filepath.Join(tempDir, "repos"), ScriptsFolder: scriptsFolder},
 		GithubClient: &GithubClient{},
-		githubApps:   newTestGithubAppsMintingTokens(t, "mattermost", "mattermod[bot]"),
+		githubApps:   newTestGithubAppsMintingTokens(t, "mattermosttest", "mattermod[bot]"),
 	}
 	revoked := recordRevokedTokens()
-	pr := &model.PullRequest{RepoOwner: "mattermost", RepoName: "repo-name", Number: 123, MergeCommitSHA: "merge-sha", Ref: "branch"}
+	pr := &model.PullRequest{RepoOwner: "mattermosttest", RepoName: "repo-name", Number: 123, MergeCommitSHA: "merge-sha", Ref: "branch"}
 
 	cmdOutput, err := s.doCherryPick(context.Background(), "release-5.28", nil, pr)
 	require.ErrorContains(t, err, "did not report the pushed branch")
-	assert.Empty(t, cmdOutput)
+	assert.Equal(t, "pushed\n\n"+cherryPickPRFailedMsg, cmdOutput)
 	assert.Equal(t, []string{"Bearer test-token-repo-name"}, *revoked, "a failed run revokes its token too")
+
+	out, err = exec.Command("git", "-C", repoDir, "config", "--get", "remote.upstream.url").Output()
+	require.NoError(t, err)
+	assert.Equal(t, "https://github.com/mattermosttest/repo-name.git\n", string(out))
 }
 
-func TestGitCredentialEnv(t *testing.T) {
-	cmd := exec.Command("git", "credential", "fill")
-	cmd.Env = append(os.Environ(), gitCredentialEnv("secret-token")...)
-	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
-	out, err := cmd.Output()
-	require.NoError(t, err)
-	assert.Contains(t, string(out), "username=x-access-token\n")
-	assert.Contains(t, string(out), "password=secret-token\n")
+func TestDoCherryPickRejectsInvalidTarget(t *testing.T) {
+	s := Server{Config: &Config{Org: "mattermost", RepoFolder: t.TempDir(), ScriptsFolder: t.TempDir()}}
+	pr := &model.PullRequest{RepoOwner: "mattermost", RepoName: "repo-name", Number: 123, MergeCommitSHA: "merge-sha"}
+
+	for _, version := range []string{"--upload-pack=touch /tmp/x", "release-5.28..master", "", "release 5.28"} {
+		_, err := s.doCherryPick(context.Background(), version, nil, pr)
+		require.ErrorContains(t, err, "invalid cherry pick target branch", version)
+	}
+}
+
+func TestGitEnv(t *testing.T) {
+	git := func(t *testing.T, env []string, stdin string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = env
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		return string(out)
+	}
+
+	t.Run("sends the token to github.com", func(t *testing.T) {
+		out := git(t, gitEnv("secret-token"), "protocol=https\nhost=github.com\n\n", "credential", "fill")
+		assert.Contains(t, out, "username=x-access-token\n")
+		assert.Contains(t, out, "password=secret-token\n")
+	})
+
+	t.Run("sends no token to another host", func(t *testing.T) {
+		cmd := exec.Command("git", "credential", "fill")
+		cmd.Env = gitEnv("secret-token")
+		cmd.Stdin = strings.NewReader("protocol=https\nhost=example.com\n\n")
+		out, _ := cmd.Output()
+		assert.NotContains(t, string(out), "secret-token")
+	})
+
+	t.Run("runs no hooks and speaks only https", func(t *testing.T) {
+		env := gitEnv("")
+		assert.Equal(t, "/dev/null\n", git(t, env, "", "config", "--get", "core.hooksPath"))
+		assert.Equal(t, "never\n", git(t, env, "", "config", "--get", "protocol.allow"))
+		assert.Equal(t, "always\n", git(t, env, "", "config", "--get", "protocol.https.allow"))
+	})
 }
 
 func TestCherryPickScriptNamesBranchFromSourceAndTarget(t *testing.T) {

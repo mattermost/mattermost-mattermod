@@ -18,6 +18,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
@@ -32,6 +33,7 @@ const (
 	tooManyCherryPickMsg   = "There are too many cherry picking requests. Please do this manually or try again later."
 	cherryPickFailedMsg    = "Error trying doing the automated Cherry picking. Please do this manually\n\n```\n%s\n```\n"
 	cherryPickHandedOffMsg = "Automated cherry pick to %s failed; handed off to an agent to complete it."
+	cherryPickPRFailedMsg  = "The cherry pick branch was pushed, but the pull request could not be created."
 	milestoneCloud         = "cloud"
 
 	cherryPickAgentTimeout        = 30 * time.Second
@@ -309,35 +311,42 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 	if s.Config.ScriptsFolder == "" {
 		return "", errors.New("path to folder containing the cherry-pick.sh script is not set in the config")
 	}
-	repoFolder := filepath.Join(s.Config.RepoFolder, pr.RepoName)
-
-	owner := s.Config.Org
+	if !cherryPickTargetRegex.MatchString(version) || strings.Contains(version, "..") {
+		return "", fmt.Errorf("invalid cherry pick target branch %q", version)
+	}
+	owner := pr.RepoOwner
 	app, err := s.githubApps.installation(owner)
 	if err != nil {
 		return "", err
+	}
+	repoFolder := filepath.Join(s.Config.RepoFolder, pr.RepoName)
+	if !strings.EqualFold(owner, s.Config.Org) {
+		repoFolder = filepath.Join(s.Config.RepoFolder, owner, pr.RepoName)
 	}
 	token, err := app.repoToken(ctx, pr.RepoName)
 	if err != nil {
 		return "", err
 	}
 	defer app.revokeToken(token)
-	gitEnv := gitCredentialEnv(token)
+	authEnv := gitEnv(token)
+	localEnv := gitEnv("")
 	repoURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, pr.RepoName)
 
 	if _, err = os.Stat(repoFolder); os.IsNotExist(err) {
-		if err = cloneRepo(ctx, s.Config.RepoFolder, repoURL, gitEnv); err != nil {
+		if err = runCommand(exec.CommandContext(ctx, "git", "clone", repoURL, repoFolder), s.Config.RepoFolder, authEnv); err != nil {
 			return "", fmt.Errorf("error while cloning repo %s/%s: %w", owner, pr.RepoName, err)
 		}
 	}
-	if err = configureRepo(ctx, repoFolder, repoURL, app, s.Config.GitConfigMergeRenameLimit); err != nil {
+	if err = configureRepo(ctx, repoFolder, repoURL, app, s.Config.GitConfigMergeRenameLimit, localEnv); err != nil {
 		return "", fmt.Errorf("error while configuring repo %s/%s: %w", owner, pr.RepoName, err)
 	}
 
 	cherryPickScript := filepath.Join(s.Config.ScriptsFolder, "cherry-pick.sh")
 	releaseBranch := fmt.Sprintf("upstream/%s", version)
-	cmd := exec.Command(cherryPickScript, releaseBranch, strconv.Itoa(pr.Number), pr.MergeCommitSHA, pr.Ref)
+	cmd := exec.CommandContext(ctx, cherryPickScript, releaseBranch, strconv.Itoa(pr.Number), pr.MergeCommitSHA, pr.Ref)
 	cmd.Dir = repoFolder
-	cmd.Env = append(append(os.Environ(), os.Getenv("PATH")), gitEnv...)
+	cmd.Env = authEnv
+	killProcessGroupOnCancel(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		mlog.Error("cmd.Run() failed",
@@ -346,8 +355,7 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 			mlog.String("repo", pr.RepoName),
 			mlog.Int("PR", pr.Number),
 		)
-		err2 := returnToMaster(ctx, repoFolder)
-		if err2 != nil {
+		if err2 := returnToMaster(repoFolder, localEnv); err2 != nil {
 			mlog.Error("Failed to return to master", mlog.Err(err2))
 		}
 		return string(out), err
@@ -355,10 +363,10 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 
 	newPRNumber, err := s.createCherryPickPR(ctx, owner, pr, version, string(out))
 	if err != nil {
-		if err2 := returnToMaster(ctx, repoFolder); err2 != nil {
+		if err2 := returnToMaster(repoFolder, localEnv); err2 != nil {
 			mlog.Error("Failed to return to master", mlog.Err(err2))
 		}
-		return "", err
+		return string(out) + "\n" + cherryPickPRFailedMsg, err
 	}
 	assignee := s.getAssignee(ctx, newPRNumber, pr)
 
@@ -370,14 +378,17 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 		s.addReviewers(ctx, newPRNumber, pr, []string{assignee})
 		s.addAssignee(ctx, newPRNumber, pr, []string{assignee})
 	}
-	err = returnToMaster(ctx, repoFolder)
-	if err != nil {
+	if err = returnToMaster(repoFolder, localEnv); err != nil {
 		mlog.Error("Failed to return to master", mlog.Err(err))
 	}
 	return "", nil
 }
 
-var cherryPickBranchRegex = regexp.MustCompile(`(?m)^cherry-pick-branch: (\S+)$`)
+var (
+	cherryPickBranchRegex = regexp.MustCompile(`(?m)^cherry-pick-branch: (\S+)$`)
+	// A branch name that cannot be read as a git option or a revision range.
+	cherryPickTargetRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+)
 
 func (s *Server) createCherryPickPR(ctx context.Context, owner string, pr *model.PullRequest, version, scriptOut string) (int, error) {
 	match := cherryPickBranchRegex.FindStringSubmatch(scriptOut)
@@ -484,21 +495,19 @@ func (s *Server) addAssignee(ctx context.Context, newPRNumber int, pr *model.Pul
 	}
 }
 
-func returnToMaster(ctx context.Context, dir string) error {
-	cmd := exec.CommandContext(ctx, "git", "checkout", "master")
-	if err := runCommand(cmd, dir); err != nil {
-		return err
-	}
-	return nil
-}
+// returnToMaster leaves the checkout clean for the next run. It has its own deadline because
+// the job's context may already be canceled, for example after the script timed out.
+func returnToMaster(dir string, env []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 
-func cloneRepo(ctx context.Context, repoFolder, repoURL string, gitEnv []string) error {
-	return runCommand(exec.CommandContext(ctx, "git", "clone", repoURL), repoFolder, gitEnv...)
+	_ = runCommand(exec.CommandContext(ctx, "git", "cherry-pick", "--abort"), dir, env)
+	return runCommand(exec.CommandContext(ctx, "git", "checkout", "-f", "master"), dir, env)
 }
 
 // configureRepo points both remotes at repoURL over HTTPS and commits as the App bot.
 // It runs on every cherry-pick, so checkouts cloned over SSH from a fork are converted too.
-func configureRepo(ctx context.Context, dir, repoURL string, app *githubAppInstallation, renameLimit string) error {
+func configureRepo(ctx context.Context, dir, repoURL string, app *githubAppInstallation, renameLimit string, env []string) error {
 	settings := [][2]string{
 		{"user.name", app.botLogin},
 		{"user.email", app.botEmail},
@@ -507,37 +516,66 @@ func configureRepo(ctx context.Context, dir, repoURL string, app *githubAppInsta
 		settings = append(settings, [2]string{"merge.renameLimit", renameLimit})
 	}
 	for _, setting := range settings {
-		if err := runCommand(exec.CommandContext(ctx, "git", "config", setting[0], setting[1]), dir); err != nil {
+		if err := runCommand(exec.CommandContext(ctx, "git", "config", setting[0], setting[1]), dir, env); err != nil {
 			return fmt.Errorf("git config %s: %w", setting[0], err)
 		}
 	}
 
-	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "origin", repoURL), dir); err != nil {
+	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "origin", repoURL), dir, env); err != nil {
 		return fmt.Errorf("git remote set-url origin: %w", err)
 	}
-	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "upstream", repoURL), dir); err != nil {
-		return runCommand(exec.CommandContext(ctx, "git", "remote", "add", "upstream", repoURL), dir)
+	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "upstream", repoURL), dir, env); err != nil {
+		return runCommand(exec.CommandContext(ctx, "git", "remote", "add", "upstream", repoURL), dir, env)
 	}
 	return nil
 }
 
-// gitCredentialEnv makes git authenticate to github.com with token. The token stays in the
-// environment of the git processes and is never written to a file, a remote URL or a command line.
-func gitCredentialEnv(token string) []string {
-	return []string{
+// gitEnv is the entire environment of the git commands and cherry-pick.sh; nothing else from
+// mattermod's environment reaches them. Git ignores the system and global config, runs no hooks
+// and speaks only HTTPS. With a token, git sends it to github.com alone, through a helper that
+// reads it from the environment, so it is never in a file, a remote URL or a command line.
+func gitEnv(token string) []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
 		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_COUNT=2",
-		// An empty helper drops any helper configured elsewhere for github.com.
-		"GIT_CONFIG_KEY_0=credential.https://github.com.helper",
-		"GIT_CONFIG_VALUE_0=",
-		"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
-		`GIT_CONFIG_VALUE_1=!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$MATTERMOD_GIT_TOKEN"; fi; }; f`,
-		"MATTERMOD_GIT_TOKEN=" + token,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
 	}
+	config := [][2]string{
+		{"core.hooksPath", "/dev/null"},
+		{"protocol.allow", "never"},
+		{"protocol.https.allow", "always"},
+		// An empty helper drops any helper set in the repository's own config.
+		{"credential.helper", ""},
+	}
+	if token != "" {
+		config = append(config, [2]string{
+			"credential.https://github.com.helper",
+			`!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$MATTERMOD_GIT_TOKEN"; fi; }; f`,
+		})
+		env = append(env, "MATTERMOD_GIT_TOKEN="+token)
+	}
+
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(config)))
+	for i, setting := range config {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, setting[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, setting[1]))
+	}
+	return env
 }
 
-func runCommand(cmd *exec.Cmd, dir string, env ...string) error {
+// killProcessGroupOnCancel makes a canceled context kill cmd and every process it started,
+// so a git process the script spawned cannot outlive the job holding the token.
+func killProcessGroupOnCancel(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 10 * time.Second
+}
+
+func runCommand(cmd *exec.Cmd, dir string, env []string) error {
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), os.Getenv("PATH")), env...)
+	cmd.Env = env
 	return cmd.Run()
 }
