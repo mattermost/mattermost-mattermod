@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ type Server struct {
 	Config                *Config
 	Store                 store.Store
 	GithubClient          *GithubClient
+	githubApps            *githubApps
 	OrgMembers            []string
 	commentLock           sync.Mutex
 	StartTime             time.Time
@@ -64,11 +66,21 @@ func New(config *Config, metrics MetricsProvider) (*Server, error) {
 		cherryPickStoppedChan: make(chan struct{}),
 	}
 
-	ghClient, err := NewGithubClient(s.Config.GithubAccessToken, s.Config.GitHubTokenReserve, s.Metrics)
+	var err error
+	s.githubApps, err = newGithubApps(config.GithubApps, config.Org, http.DefaultTransport)
 	if err != nil {
 		return nil, err
 	}
-	s.GithubClient = ghClient
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout*time.Second)
+	defer cancel()
+	if err = s.githubApps.loadIdentities(ctx); err != nil {
+		return nil, err
+	}
+
+	s.GithubClient, err = NewGithubClient(s.githubApps, s.Config.GitHubTokenReserve, s.Metrics)
+	if err != nil {
+		return nil, err
+	}
 	s.Store, err = store.NewSQLStore(config.DriverName, config.DataSource)
 	if err != nil {
 		return nil, err
@@ -348,9 +360,9 @@ func (s *Server) githubEvent(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func messageByUserContains(comments []*github.IssueComment, username string, text string) bool {
+func messageByUserContains(comments []*github.IssueComment, usernames []string, text string) bool {
 	for _, comment := range comments {
-		if *comment.User.Login == username && strings.Contains(*comment.Body, text) {
+		if slices.Contains(usernames, comment.GetUser().GetLogin()) && strings.Contains(comment.GetBody(), text) {
 			return true
 		}
 	}

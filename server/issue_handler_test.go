@@ -35,8 +35,8 @@ func TestIssueEventHandler(t *testing.T) {
 					Message: "some-message",
 				},
 			},
-			Username: "mattermost",
 		},
+		githubApps: newTestGithubApps("mattermost", "mattermod[bot]"),
 	}
 	is := mocks.NewMockIssuesService(ctrl)
 	s.GithubClient.Issues = is
@@ -261,6 +261,35 @@ func TestIssueEventHandler(t *testing.T) {
 			Save(&newIssue).
 			Return(nil, nil).
 			AnyTimes()
+
+		b, err := json.Marshal(&event)
+		require.NoError(t, err)
+
+		req, err := http.NewRequest("POST", ts.URL, bytes.NewReader(b))
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	})
+
+	t.Run("Issue labeled, message already posted by the App", func(t *testing.T) {
+		label := "label-1"
+		body := "some-message"
+		botLogin := "mattermod[bot]"
+		is.EXPECT().ListLabelsByIssue(gomock.AssignableToTypeOf(ctxInterface), issue.RepoOwner, issue.RepoName, issue.Number, nil).
+			Times(1).
+			Return([]*github.Label{{Name: label}}, nil, nil)
+
+		is.EXPECT().ListComments(gomock.AssignableToTypeOf(ctxInterface), issue.RepoOwner, issue.RepoName, issue.Number, gomock.AssignableToTypeOf(&github.IssueListCommentsOptions{})).
+			Times(1).Return(
+			[]*github.IssueComment{{Body: &body, User: &github.User{Login: &botLogin}}},
+			&github.Response{NextPage: 0, Response: &http.Response{StatusCode: http.StatusOK}}, nil)
+
+		isStoreMock.EXPECT().
+			Get(issue.RepoOwner, issue.RepoName, issue.Number).
+			Return(issue, nil).
+			Times(1)
 
 		b, err := json.Marshal(&event)
 		require.NoError(t, err)

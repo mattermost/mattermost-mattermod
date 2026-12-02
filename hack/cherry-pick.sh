@@ -28,7 +28,6 @@ set -o nounset
 set -o pipefail
 
 cleanbranch=""
-prtext=""
 gitcleanup=false
 function do_cleanup {
   if [[ "${gitcleanup}" == "true" ]]; then
@@ -37,7 +36,7 @@ function do_cleanup {
     git cherry-pick --abort >/dev/null 2>&1 || true
   fi
 
-  # return to the starting branch and delete the PR text file
+  # return to the starting branch
   if [[ -z "${DRY_RUN}" ]]; then
     echo
     echo "+++ Returning you to the ${STARTINGBRANCH} branch and cleaning up."
@@ -45,39 +44,9 @@ function do_cleanup {
     if [[ -n "${cleanbranch}" ]]; then
       git branch -D "${cleanbranch}" >/dev/null 2>&1 || true
     fi
-    if [[ -n "${prtext}" ]]; then
-      rm "${prtext}"
-    fi
   fi
 }
 trap do_cleanup EXIT
-
-function make-a-pr() {
-  local rel
-  rel="$(basename "${BRANCH}")"
-  echo
-  echo "+++ Creating a pull request on GitHub at ${MAIN_REPO_ORG}:${NEWBRANCH}"
-
-  # This looks like an unnecessary use of a tmpfile, but it avoids
-  # https://github.com/github/hub/issues/976 Otherwise stdin is stolen
-  # when we shove the heredoc at hub directly, tickling the ioctl
-  # crash.
-  prtext="$(mktemp -t prtext.XXXX)" # cleaned in do_cleanup
-  cat >"${prtext}" <<EOF
-Automated cherry pick of #${PULL}
-
-Cherry pick of #${PULL} on ${rel}.
-
-/cc  @${ORIGINAL_AUTHOR}
-
-\`\`\`release-note
-NONE
-\`\`\`
-
-EOF
-
-hub pull-request -F "${prtext}" -h "${MAIN_REPO_ORG}:${NEWBRANCH}" -b "${MAIN_REPO_ORG}:${rel}"
-}
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 declare -r REPO_ROOT
@@ -90,28 +59,16 @@ DRY_RUN=${DRY_RUN:-""}
 REGENERATE_DOCS=${REGENERATE_DOCS:-""}
 UPSTREAM_REMOTE=${UPSTREAM_REMOTE:-upstream}
 FORK_REMOTE=${FORK_REMOTE:-upstream}
-MAIN_REPO_ORG=${MAIN_REPO_ORG:-$(git remote get-url "$UPSTREAM_REMOTE" | awk '{gsub(/http[s]:\/\/|git@/,"")}1' | awk -F'[@:./]' 'NR==1{print $3}')}
-MAIN_REPO_NAME=${MAIN_REPO_NAME:-$(git remote get-url "$UPSTREAM_REMOTE" | awk '{gsub(/http[s]:\/\/|git@/,"")}1' | awk -F'[@:./]' 'NR==1{print $4}')}
-
-if [[ -z ${GITHUB_USER:-} ]]; then
-  echo "Please export GITHUB_USER=<your-user> (or GH organization, if that's where your fork lives)"
-  exit 1
-fi
-
-if ! which hub > /dev/null; then
-  echo "Can't find 'hub' tool in PATH, please install from https://github.com/github/hub"
-  exit 1
-fi
 
 if [[ "$#" -lt 4 ]]; then
-  echo "${0} <remote branch> <pr-number> <commit-sha> <source-branch>: cherry pick <commit-sha> from <pr> onto <remote branch> and leave instructions for proposing pull request"
+  echo "${0} <remote branch> <pr-number> <commit-sha> <source-branch>: cherry pick <commit-sha> from <pr> onto <remote branch> and push it as a new branch"
   echo
   echo "  Checks out <remote branch> and handles the cherry-pick of <commit> for you."
   echo "  Examples:"
   echo "    $0 upstream/release-3.14 12345 df243fd my-feature-branch # Cherry-picks commit sha df243fd onto upstream/release-3.14 and proposes that as a PR from my-feature-branch-release-3.14"
   echo
-  echo "  Set the DRY_RUN environment var to skip git push and creating PR."
-  echo "  This is useful for creating patches to a release branch without making a PR."
+  echo "  Set the DRY_RUN environment var to skip git push."
+  echo "  This is useful for creating patches to a release branch without pushing them."
   echo "  When DRY_RUN is set the script will leave you in a branch containing the commits you cherry-picked."
   echo
   echo " Set UPSTREAM_REMOTE (default: upstream) and FORK_REMOTE (default: origin)"
@@ -181,7 +138,7 @@ git cherry-pick -x "${COMMITSHA}" || {
 gitcleanup=false
 
 if [[ -n "${DRY_RUN}" ]]; then
-  echo "!!! Skipping git push and PR creation because you set DRY_RUN."
+  echo "!!! Skipping git push because you set DRY_RUN."
   echo "To return to the branch you were in when you invoked this script:"
   echo
   echo "  git checkout ${STARTINGBRANCH}"
@@ -194,11 +151,9 @@ fi
 
 
 echo
-echo "+++ I'm about to do the following to push to GitHub (and I'm assuming ${FORK_REMOTE} is your personal fork):"
+echo "+++ Pushing ${NEWBRANCHUNIQ} to ${FORK_REMOTE}/${NEWBRANCH}"
 echo
-echo "  git push ${FORK_REMOTE} ${NEWBRANCHUNIQ}:${NEWBRANCH}"
-echo
-
 
 git push "${FORK_REMOTE}" "${NEWBRANCHUNIQ}:${NEWBRANCH}"
-make-a-pr
+# mattermod reads this line to open the pull request.
+echo "cherry-pick-branch: ${NEWBRANCH}"

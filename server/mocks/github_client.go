@@ -328,6 +328,22 @@ func (m *MockPullRequestsService) EXPECT() *MockPullRequestsServiceMockRecorder 
 	return m.recorder
 }
 
+// Create mocks base method.
+func (m *MockPullRequestsService) Create(ctx context.Context, owner, repo string, body github.CreatePullRequest) (*github.PullRequest, *github.Response, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Create", ctx, owner, repo, body)
+	ret0, _ := ret[0].(*github.PullRequest)
+	ret1, _ := ret[1].(*github.Response)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Create indicates an expected call of Create.
+func (mr *MockPullRequestsServiceMockRecorder) Create(ctx, owner, repo, body any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Create", reflect.TypeOf((*MockPullRequestsService)(nil).Create), ctx, owner, repo, body)
+}
+
 // CreateReview mocks base method.
 func (m *MockPullRequestsService) CreateReview(ctx context.Context, owner, repo string, number int, review *github.PullRequestReviewRequest) (*github.PullRequestReview, *github.Response, error) {
 	m.ctrl.T.Helper()

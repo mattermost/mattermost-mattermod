@@ -48,17 +48,13 @@ type Integration struct {
 type Config struct {
 	ListenAddress               string
 	MattermodURL                string
-	GithubAccessToken           string
+	GithubApps                  []*GithubApp // one per owner; Org must have one
 	GitHubTokenReserve          int
-	GithubUsername              string
-	GithubEmail                 string
 	GitConfigMergeRenameLimit   string
-	GithubAccessTokenCherryPick string
 	CherryPickAgentWebhookURL   string
 	CherryPickAgentWebhookToken string
 	GitHubWebhookSecret         string
 	Org                         string
-	Username                    string
 	AutoAssignerTeam            string
 	AutoAssignerTeamID          int64
 

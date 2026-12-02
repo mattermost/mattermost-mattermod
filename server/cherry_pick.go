@@ -18,6 +18,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
@@ -32,6 +33,7 @@ const (
 	tooManyCherryPickMsg   = "There are too many cherry picking requests. Please do this manually or try again later."
 	cherryPickFailedMsg    = "Error trying doing the automated Cherry picking. Please do this manually\n\n```\n%s\n```\n"
 	cherryPickHandedOffMsg = "Automated cherry pick to %s failed; handed off to an agent to complete it."
+	cherryPickPRFailedMsg  = "The cherry pick branch was pushed, but the pull request could not be created."
 	milestoneCloud         = "cloud"
 
 	cherryPickAgentTimeout        = 30 * time.Second
@@ -306,30 +308,50 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 	if s.Config.RepoFolder == "" {
 		return "", errors.New("path to folder containing local checkout of repositories is not set in the config")
 	}
-	repoFolder := filepath.Join(s.Config.RepoFolder, pr.RepoName)
-
-	if _, err = os.Stat(repoFolder); os.IsNotExist(err) {
-		err = cloneRepo(ctx, s.Config, pr.RepoName)
-		if err != nil {
-			return "", fmt.Errorf("error while cloning repo: %s, %v", s.Config.Org+"/"+pr.RepoName, err)
-		}
-	}
-
 	if s.Config.ScriptsFolder == "" {
 		return "", errors.New("path to folder containing the cherry-pick.sh script is not set in the config")
 	}
-	cherryPickScript := filepath.Join(s.Config.ScriptsFolder, "cherry-pick.sh")
+	if !cherryPickTargetRegex.MatchString(version) || strings.Contains(version, "..") {
+		return "", fmt.Errorf("invalid cherry pick target branch %q", version)
+	}
+	owner := pr.RepoOwner
+	app, err := s.githubApps.installation(owner)
+	if err != nil {
+		return "", err
+	}
+	reposRoot, err := filepath.Abs(s.Config.RepoFolder)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve the repository folder: %w", err)
+	}
+	repoFolder := filepath.Join(reposRoot, pr.RepoName)
+	if !strings.EqualFold(owner, s.Config.Org) {
+		repoFolder = filepath.Join(reposRoot, owner, pr.RepoName)
+	}
+	token, err := app.repoToken(ctx, pr.RepoName)
+	if err != nil {
+		return "", err
+	}
+	defer app.revokeToken(token)
+	authEnv := gitEnv(token)
+	localEnv := gitEnv("")
+	repoURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, pr.RepoName)
 
+	if _, err = os.Stat(repoFolder); os.IsNotExist(err) {
+		if err = runCommand(exec.CommandContext(ctx, "git", "clone", repoURL, repoFolder), reposRoot, authEnv); err != nil {
+			removeCheckout(repoFolder)
+			return "", fmt.Errorf("error while cloning repo %s/%s: %w", owner, pr.RepoName, err)
+		}
+	}
+	if err = configureRepo(ctx, repoFolder, repoURL, app, s.Config.GitConfigMergeRenameLimit, localEnv); err != nil {
+		return "", fmt.Errorf("error while configuring repo %s/%s: %w", owner, pr.RepoName, err)
+	}
+
+	cherryPickScript := filepath.Join(s.Config.ScriptsFolder, "cherry-pick.sh")
 	releaseBranch := fmt.Sprintf("upstream/%s", version)
-	cmd := exec.Command(cherryPickScript, releaseBranch, strconv.Itoa(pr.Number), pr.MergeCommitSHA, pr.Ref)
+	cmd := exec.CommandContext(ctx, cherryPickScript, releaseBranch, strconv.Itoa(pr.Number), pr.MergeCommitSHA, pr.Ref)
 	cmd.Dir = repoFolder
-	cmd.Env = append(
-		os.Environ(),
-		os.Getenv("PATH"),
-		fmt.Sprintf("ORIGINAL_AUTHOR=%s", pr.Username),
-		fmt.Sprintf("GITHUB_USER=%s", s.Config.GithubUsername),
-		fmt.Sprintf("GITHUB_TOKEN=%s", s.Config.GithubAccessTokenCherryPick),
-	)
+	cmd.Env = authEnv
+	stopProcessGroupOnCancel(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		mlog.Error("cmd.Run() failed",
@@ -338,16 +360,21 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 			mlog.String("repo", pr.RepoName),
 			mlog.Int("PR", pr.Number),
 		)
-		err2 := returnToMaster(ctx, repoFolder)
-		if err2 != nil {
+		if ctx.Err() != nil {
+			cleanUpCanceledScript(cmd, repoFolder)
+		} else if err2 := returnToMaster(repoFolder, localEnv); err2 != nil {
 			mlog.Error("Failed to return to master", mlog.Err(err2))
 		}
 		return string(out), err
 	}
-	gitHubPR := regexp.MustCompile(`https://github.com/mattermost/.*/pull/[0-9]+`)
-	newPRURL := gitHubPR.FindString(string(out))
-	newPR := strings.Split(newPRURL, "/")
-	newPRNumber, _ := strconv.Atoi(newPR[len(newPR)-1])
+
+	newPRNumber, err := s.createCherryPickPR(ctx, owner, pr, version, string(out))
+	if err != nil {
+		if err2 := returnToMaster(repoFolder, localEnv); err2 != nil {
+			mlog.Error("Failed to return to master", mlog.Err(err2))
+		}
+		return string(out) + "\n" + cherryPickPRFailedMsg, err
+	}
 	assignee := s.getAssignee(ctx, newPRNumber, pr)
 
 	if milestoneNumber != nil {
@@ -358,16 +385,41 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 		s.addReviewers(ctx, newPRNumber, pr, []string{assignee})
 		s.addAssignee(ctx, newPRNumber, pr, []string{assignee})
 	}
-	err = returnToMaster(ctx, repoFolder)
-	if err != nil {
+	if err = returnToMaster(repoFolder, localEnv); err != nil {
 		mlog.Error("Failed to return to master", mlog.Err(err))
 	}
 	return "", nil
 }
 
+var (
+	cherryPickBranchRegex = regexp.MustCompile(`(?m)^cherry-pick-branch: (\S+)$`)
+	// A branch name that cannot be read as a git option or a revision range.
+	cherryPickTargetRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+)
+
+func (s *Server) createCherryPickPR(ctx context.Context, owner string, pr *model.PullRequest, version, scriptOut string) (int, error) {
+	match := cherryPickBranchRegex.FindStringSubmatch(scriptOut)
+	if match == nil {
+		return 0, errors.New("cherry-pick.sh did not report the pushed branch")
+	}
+
+	title := fmt.Sprintf("Automated cherry pick of #%d", pr.Number)
+	body := fmt.Sprintf("Cherry pick of #%d on %s.\n\n/cc @%s\n\n```release-note\nNONE\n```\n", pr.Number, version, pr.Username)
+	newPR, _, err := s.GithubClient.PullRequests.Create(ctx, owner, pr.RepoName, github.CreatePullRequest{
+		Title: &title,
+		Head:  match[1],
+		Base:  version,
+		Body:  &body,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to create the cherry pick PR: %w", err)
+	}
+	return newPR.GetNumber(), nil
+}
+
 func (s *Server) getAssignee(ctx context.Context, newPRNumber int, pr *model.PullRequest) string {
 	var assignee string
-	if s.IsOrgMember(pr.Username) {
+	if s.IsOrgMember(pr.Username) && !s.githubApps.isBot(pr.Username) {
 		// He/She can review the PR herself/himself
 		assignee = pr.Username
 	} else {
@@ -450,79 +502,105 @@ func (s *Server) addAssignee(ctx context.Context, newPRNumber int, pr *model.Pul
 	}
 }
 
-func returnToMaster(ctx context.Context, dir string) error {
-	cmd := exec.CommandContext(ctx, "git", "checkout", "master")
-	if err := runCommand(cmd, dir); err != nil {
-		return err
+// returnToMaster leaves the checkout clean for the next run. It has its own deadline because
+// the job's context may already be canceled, for example after the script timed out.
+func returnToMaster(dir string, env []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	_ = runCommand(exec.CommandContext(ctx, "git", "cherry-pick", "--abort"), dir, env)
+	return runCommand(exec.CommandContext(ctx, "git", "checkout", "-f", "master"), dir, env)
+}
+
+// configureRepo points both remotes at repoURL over HTTPS and commits as the App bot.
+// It runs on every cherry-pick, so checkouts cloned over SSH from a fork are converted too.
+func configureRepo(ctx context.Context, dir, repoURL string, app *githubAppInstallation, renameLimit string, env []string) error {
+	settings := [][2]string{
+		{"user.name", app.botLogin},
+		{"user.email", app.botEmail},
+	}
+	if renameLimit != "" {
+		settings = append(settings, [2]string{"merge.renameLimit", renameLimit})
+	}
+	for _, setting := range settings {
+		if err := runCommand(exec.CommandContext(ctx, "git", "config", setting[0], setting[1]), dir, env); err != nil {
+			return fmt.Errorf("git config %s: %w", setting[0], err)
+		}
+	}
+
+	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "origin", repoURL), dir, env); err != nil {
+		return fmt.Errorf("git remote set-url origin: %w", err)
+	}
+	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "upstream", repoURL), dir, env); err != nil {
+		return runCommand(exec.CommandContext(ctx, "git", "remote", "add", "upstream", repoURL), dir, env)
 	}
 	return nil
 }
 
-func cloneRepo(ctx context.Context, cfg *Config, repoName string) error {
-	originSlug := cfg.GithubUsername + "/" + repoName
-	upstreamSlug := cfg.Org + "/" + repoName
-
-	// Clone repo
-	cmd := exec.CommandContext(ctx, "git", "clone", "git@github.com:"+originSlug+".git")
-	if err := runCommand(cmd, cfg.RepoFolder); err != nil {
-		return err
+// gitEnv is the entire environment of the git commands and cherry-pick.sh; nothing else from
+// mattermod's environment reaches them. Git ignores the system and global config, runs no hooks
+// and speaks only HTTPS. With a token, git sends it to github.com alone, through a helper that
+// reads it from the environment, so it is never in a file, a remote URL or a command line.
+func gitEnv(token string) []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	}
+	config := [][2]string{
+		{"core.hooksPath", "/dev/null"},
+		{"protocol.allow", "never"},
+		{"protocol.https.allow", "always"},
+		// An empty helper drops any helper set in the repository's own config.
+		{"credential.helper", ""},
+	}
+	if token != "" {
+		config = append(config, [2]string{
+			"credential.https://github.com.helper",
+			`!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$MATTERMOD_GIT_TOKEN"; fi; }; f`,
+		})
+		env = append(env, "MATTERMOD_GIT_TOKEN="+token)
 	}
 
-	// Set username and email.
-	cmd = exec.CommandContext(ctx, "git", "config", "user.name")
-	if out, err := runCommandWithOutput(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
-	} else if out == "" { // this means username is not set
-		cmd = exec.CommandContext(ctx, "git", "config", "user.name", cfg.GithubUsername)
-		if err = runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-			return err
-		}
+	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(config)))
+	for i, setting := range config {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, setting[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, setting[1]))
 	}
-
-	cmd = exec.CommandContext(ctx, "git", "config", "user.email")
-	if out, err := runCommandWithOutput(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
-	} else if out == "" { // this means email is not set
-		cmd = exec.CommandContext(ctx, "git", "config", "user.email", cfg.GithubEmail)
-		if err = runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-			return err
-		}
-	}
-
-	// Set git config merge.renameLimit
-	cmd = exec.CommandContext(ctx, "git", "config", "merge.renameLimit")
-	if out, err := runCommandWithOutput(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
-	} else if out == "" { // this means merge.renameLimit is not set
-		cmd = exec.CommandContext(ctx, "git", "config", "merge.renameLimit", cfg.GitConfigMergeRenameLimit)
-		if err = runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-			return err
-		}
-	}
-
-	// Set upstream
-	cmd = exec.CommandContext(ctx, "git", "remote", "add", "upstream", "git@github.com:"+upstreamSlug+".git")
-	if err := runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
-	}
-	return nil
+	return env
 }
 
-func runCommand(cmd *exec.Cmd, dir string) error {
+// stopProcessGroupOnCancel makes a canceled context stop cmd and every process it started, so a
+// git process the script spawned cannot outlive the job holding the token. SIGTERM lets git
+// remove its lock files; whatever is still running after WaitDelay is killed.
+func stopProcessGroupOnCancel(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	}
+	cmd.WaitDelay = 10 * time.Second
+}
+
+// cleanUpCanceledScript kills what is left of a script stopped by its deadline and removes the
+// checkout, since a killed git can leave lock files behind that break every later run on it.
+// cmd.Process is nil when the deadline passed before the script started.
+func cleanUpCanceledScript(cmd *exec.Cmd, repoFolder string) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	removeCheckout(repoFolder)
+}
+
+// removeCheckout deletes a checkout that may be left unusable, so the next run clones it again.
+func removeCheckout(dir string) {
+	if err := os.RemoveAll(dir); err != nil {
+		mlog.Error("Failed to remove the repository checkout", mlog.String("dir", dir), mlog.Err(err))
+	}
+}
+
+func runCommand(cmd *exec.Cmd, dir string, env []string) error {
 	cmd.Dir = dir
-	cmd.Env = append(
-		os.Environ(),
-		os.Getenv("PATH"),
-	)
+	cmd.Env = env
 	return cmd.Run()
-}
-
-func runCommandWithOutput(cmd *exec.Cmd, dir string) (string, error) {
-	cmd.Dir = dir
-	cmd.Env = append(
-		os.Environ(),
-		os.Getenv("PATH"),
-	)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
 }

@@ -262,7 +262,11 @@ func (s *Server) getMembers(ctx context.Context) (orgMembers []string, err error
 	return members, nil
 }
 
+// IsOrgMember reports whether user is a member of Config.Org. mattermod's own App bots count as members.
 func (s *Server) IsOrgMember(user string) bool {
+	if s.githubApps.isBot(user) {
+		return true
+	}
 	for _, member := range s.OrgMembers {
 		if user == member {
 			return true
@@ -272,6 +276,9 @@ func (s *Server) IsOrgMember(user string) bool {
 }
 
 func (s *Server) IsInBotBlockList(user string) bool {
+	if s.githubApps.isBot(user) {
+		return true
+	}
 	for _, member := range s.Config.BlockListBots {
 		if user == member {
 			return true
@@ -281,6 +288,9 @@ func (s *Server) IsInBotBlockList(user string) bool {
 }
 
 func (s *Server) IsBotUserFromCLAExclusionsList(user string) bool {
+	if s.githubApps.isBot(user) {
+		return true
+	}
 	for _, claExcludedUser := range s.Config.CLAExclusionsList {
 		if user == claExcludedUser {
 			return true

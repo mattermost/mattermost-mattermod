@@ -1,11 +1,5 @@
 FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS builder
 
-ENV HUB_VERSION 2.14.2
-WORKDIR /opt/hub
-RUN curl -sSLo hub.tgz https://github.com/github/hub/releases/download/v${HUB_VERSION}/hub-linux-amd64-${HUB_VERSION}.tgz \
-    && tar xzf hub.tgz \
-    && mv hub-linux-amd64-${HUB_VERSION}/bin/hub .
-
 WORKDIR /go/src/mattermod
 
 COPY go.mod .
@@ -22,7 +16,7 @@ FROM ubuntu:noble-20261110.1@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20
 RUN export DEBIAN_FRONTEND="noninteractive" \
     && apt-get update \
     && apt-get upgrade -y \
-    && apt-get install --no-install-recommends -y ca-certificates ssh-client git \
+    && apt-get install --no-install-recommends -y ca-certificates git \
     && apt-get clean all \
     && rm -rf /var/cache/apt/
 
@@ -40,13 +34,12 @@ RUN userdel --remove ubuntu \
     mattermod \
     && chown -R mattermod:mattermod /app
 
-COPY --from=builder /opt/hub/hub /usr/local/bin/hub
 COPY --from=builder /go/src/mattermod/dist/mattermod /usr/local/bin/
 COPY --from=builder /go/src/mattermod/hack/cherry-pick.sh /app/scripts/
 
 WORKDIR /app
 
-RUN for d in .ssh repos logs; do \
+RUN for d in repos logs; do \
     mkdir -p /app/${d} ; \
     chown -R mattermod:mattermod /app/${d}/ ; \
     done
