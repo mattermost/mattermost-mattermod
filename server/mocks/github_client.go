@@ -13,7 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
-	github "github.com/google/go-github/v39/github"
+	github "github.com/google/go-github/v93/github"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -114,9 +114,9 @@ func (mr *MockIssuesServiceMockRecorder) AddLabelsToIssue(ctx, owner, repo, numb
 }
 
 // CreateComment mocks base method.
-func (m *MockIssuesService) CreateComment(ctx context.Context, owner, repo string, number int, comment *github.IssueComment) (*github.IssueComment, *github.Response, error) {
+func (m *MockIssuesService) CreateComment(ctx context.Context, owner, repo string, number int, body github.IssueCommentRequest) (*github.IssueComment, *github.Response, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CreateComment", ctx, owner, repo, number, comment)
+	ret := m.ctrl.Call(m, "CreateComment", ctx, owner, repo, number, body)
 	ret0, _ := ret[0].(*github.IssueComment)
 	ret1, _ := ret[1].(*github.Response)
 	ret2, _ := ret[2].(error)
@@ -124,40 +124,9 @@ func (m *MockIssuesService) CreateComment(ctx context.Context, owner, repo strin
 }
 
 // CreateComment indicates an expected call of CreateComment.
-func (mr *MockIssuesServiceMockRecorder) CreateComment(ctx, owner, repo, number, comment any) *gomock.Call {
+func (mr *MockIssuesServiceMockRecorder) CreateComment(ctx, owner, repo, number, body any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateComment", reflect.TypeOf((*MockIssuesService)(nil).CreateComment), ctx, owner, repo, number, comment)
-}
-
-// DeleteComment mocks base method.
-func (m *MockIssuesService) DeleteComment(ctx context.Context, owner, repo string, commentID int64) (*github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteComment", ctx, owner, repo, commentID)
-	ret0, _ := ret[0].(*github.Response)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// DeleteComment indicates an expected call of DeleteComment.
-func (mr *MockIssuesServiceMockRecorder) DeleteComment(ctx, owner, repo, commentID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteComment", reflect.TypeOf((*MockIssuesService)(nil).DeleteComment), ctx, owner, repo, commentID)
-}
-
-// Edit mocks base method.
-func (m *MockIssuesService) Edit(ctx context.Context, owner, repo string, number int, issue *github.IssueRequest) (*github.Issue, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Edit", ctx, owner, repo, number, issue)
-	ret0, _ := ret[0].(*github.Issue)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// Edit indicates an expected call of Edit.
-func (mr *MockIssuesServiceMockRecorder) Edit(ctx, owner, repo, number, issue any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Edit", reflect.TypeOf((*MockIssuesService)(nil).Edit), ctx, owner, repo, number, issue)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateComment", reflect.TypeOf((*MockIssuesService)(nil).CreateComment), ctx, owner, repo, number, body)
 }
 
 // Get mocks base method.
@@ -239,6 +208,22 @@ func (mr *MockIssuesServiceMockRecorder) RemoveLabelForIssue(ctx, owner, repo, n
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveLabelForIssue", reflect.TypeOf((*MockIssuesService)(nil).RemoveLabelForIssue), ctx, owner, repo, number, label)
 }
 
+// Update mocks base method.
+func (m *MockIssuesService) Update(ctx context.Context, owner, repo string, number int, body github.UpdateIssueRequest) (*github.Issue, *github.Response, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Update", ctx, owner, repo, number, body)
+	ret0, _ := ret[0].(*github.Issue)
+	ret1, _ := ret[1].(*github.Response)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Update indicates an expected call of Update.
+func (mr *MockIssuesServiceMockRecorder) Update(ctx, owner, repo, number, body any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockIssuesService)(nil).Update), ctx, owner, repo, number, body)
+}
+
 // MockGitService is a mock of GitService interface.
 type MockGitService struct {
 	ctrl     *gomock.Controller
@@ -263,53 +248,6 @@ func (m *MockGitService) EXPECT() *MockGitServiceMockRecorder {
 	return m.recorder
 }
 
-// CreateRef mocks base method.
-func (m *MockGitService) CreateRef(ctx context.Context, owner, repo string, ref *github.Reference) (*github.Reference, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CreateRef", ctx, owner, repo, ref)
-	ret0, _ := ret[0].(*github.Reference)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// CreateRef indicates an expected call of CreateRef.
-func (mr *MockGitServiceMockRecorder) CreateRef(ctx, owner, repo, ref any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateRef", reflect.TypeOf((*MockGitService)(nil).CreateRef), ctx, owner, repo, ref)
-}
-
-// DeleteRef mocks base method.
-func (m *MockGitService) DeleteRef(ctx context.Context, owner, repo, ref string) (*github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DeleteRef", ctx, owner, repo, ref)
-	ret0, _ := ret[0].(*github.Response)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// DeleteRef indicates an expected call of DeleteRef.
-func (mr *MockGitServiceMockRecorder) DeleteRef(ctx, owner, repo, ref any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteRef", reflect.TypeOf((*MockGitService)(nil).DeleteRef), ctx, owner, repo, ref)
-}
-
-// GetCommit mocks base method.
-func (m *MockGitService) GetCommit(ctx context.Context, owner, repo, ref string) (*github.Commit, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetCommit", ctx, owner, repo, ref)
-	ret0, _ := ret[0].(*github.Commit)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// GetCommit indicates an expected call of GetCommit.
-func (mr *MockGitServiceMockRecorder) GetCommit(ctx, owner, repo, ref any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCommit", reflect.TypeOf((*MockGitService)(nil).GetCommit), ctx, owner, repo, ref)
-}
-
 // GetRef mocks base method.
 func (m *MockGitService) GetRef(ctx context.Context, owner, repo, ref string) (*github.Reference, *github.Response, error) {
 	m.ctrl.T.Helper()
@@ -324,22 +262,6 @@ func (m *MockGitService) GetRef(ctx context.Context, owner, repo, ref string) (*
 func (mr *MockGitServiceMockRecorder) GetRef(ctx, owner, repo, ref any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRef", reflect.TypeOf((*MockGitService)(nil).GetRef), ctx, owner, repo, ref)
-}
-
-// ListMatchingRefs mocks base method.
-func (m *MockGitService) ListMatchingRefs(ctx context.Context, owner, repo string, opts *github.ReferenceListOptions) ([]*github.Reference, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListMatchingRefs", ctx, owner, repo, opts)
-	ret0, _ := ret[0].([]*github.Reference)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// ListMatchingRefs indicates an expected call of ListMatchingRefs.
-func (mr *MockGitServiceMockRecorder) ListMatchingRefs(ctx, owner, repo, opts any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListMatchingRefs", reflect.TypeOf((*MockGitService)(nil).ListMatchingRefs), ctx, owner, repo, opts)
 }
 
 // MockOrganizationsService is a mock of OrganizationsService interface.
@@ -364,38 +286,6 @@ func NewMockOrganizationsService(ctrl *gomock.Controller) *MockOrganizationsServ
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockOrganizationsService) EXPECT() *MockOrganizationsServiceMockRecorder {
 	return m.recorder
-}
-
-// GetOrgMembership mocks base method.
-func (m *MockOrganizationsService) GetOrgMembership(ctx context.Context, user, org string) (*github.Membership, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetOrgMembership", ctx, user, org)
-	ret0, _ := ret[0].(*github.Membership)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// GetOrgMembership indicates an expected call of GetOrgMembership.
-func (mr *MockOrganizationsServiceMockRecorder) GetOrgMembership(ctx, user, org any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetOrgMembership", reflect.TypeOf((*MockOrganizationsService)(nil).GetOrgMembership), ctx, user, org)
-}
-
-// IsMember mocks base method.
-func (m *MockOrganizationsService) IsMember(ctx context.Context, org, user string) (bool, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "IsMember", ctx, org, user)
-	ret0, _ := ret[0].(bool)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// IsMember indicates an expected call of IsMember.
-func (mr *MockOrganizationsServiceMockRecorder) IsMember(ctx, org, user any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsMember", reflect.TypeOf((*MockOrganizationsService)(nil).IsMember), ctx, org, user)
 }
 
 // ListMembers mocks base method.
@@ -503,9 +393,9 @@ func (mr *MockPullRequestsServiceMockRecorder) ListFiles(ctx, owner, repo, numbe
 }
 
 // ListReviewers mocks base method.
-func (m *MockPullRequestsService) ListReviewers(ctx context.Context, owner, repo string, number int, opts *github.ListOptions) (*github.Reviewers, *github.Response, error) {
+func (m *MockPullRequestsService) ListReviewers(ctx context.Context, owner, repo string, number int) (*github.Reviewers, *github.Response, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListReviewers", ctx, owner, repo, number, opts)
+	ret := m.ctrl.Call(m, "ListReviewers", ctx, owner, repo, number)
 	ret0, _ := ret[0].(*github.Reviewers)
 	ret1, _ := ret[1].(*github.Response)
 	ret2, _ := ret[2].(error)
@@ -513,9 +403,9 @@ func (m *MockPullRequestsService) ListReviewers(ctx context.Context, owner, repo
 }
 
 // ListReviewers indicates an expected call of ListReviewers.
-func (mr *MockPullRequestsServiceMockRecorder) ListReviewers(ctx, owner, repo, number, opts any) *gomock.Call {
+func (mr *MockPullRequestsServiceMockRecorder) ListReviewers(ctx, owner, repo, number any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListReviewers", reflect.TypeOf((*MockPullRequestsService)(nil).ListReviewers), ctx, owner, repo, number, opts)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListReviewers", reflect.TypeOf((*MockPullRequestsService)(nil).ListReviewers), ctx, owner, repo, number)
 }
 
 // ListReviews mocks base method.
@@ -567,9 +457,9 @@ func (mr *MockPullRequestsServiceMockRecorder) RequestReviewers(ctx, owner, repo
 }
 
 // UpdateBranch mocks base method.
-func (m *MockPullRequestsService) UpdateBranch(ctx context.Context, owner, repo string, number int, opts *github.PullRequestBranchUpdateOptions) (*github.PullRequestBranchUpdateResponse, *github.Response, error) {
+func (m *MockPullRequestsService) UpdateBranch(ctx context.Context, owner, repo string, number int, body github.UpdatePullRequestBranchRequest) (*github.PullRequestBranchUpdateResponse, *github.Response, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateBranch", ctx, owner, repo, number, opts)
+	ret := m.ctrl.Call(m, "UpdateBranch", ctx, owner, repo, number, body)
 	ret0, _ := ret[0].(*github.PullRequestBranchUpdateResponse)
 	ret1, _ := ret[1].(*github.Response)
 	ret2, _ := ret[2].(error)
@@ -577,9 +467,9 @@ func (m *MockPullRequestsService) UpdateBranch(ctx context.Context, owner, repo 
 }
 
 // UpdateBranch indicates an expected call of UpdateBranch.
-func (mr *MockPullRequestsServiceMockRecorder) UpdateBranch(ctx, owner, repo, number, opts any) *gomock.Call {
+func (mr *MockPullRequestsServiceMockRecorder) UpdateBranch(ctx, owner, repo, number, body any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateBranch", reflect.TypeOf((*MockPullRequestsService)(nil).UpdateBranch), ctx, owner, repo, number, opts)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateBranch", reflect.TypeOf((*MockPullRequestsService)(nil).UpdateBranch), ctx, owner, repo, number, body)
 }
 
 // MockRepositoriesService is a mock of RepositoriesService interface.
@@ -607,7 +497,7 @@ func (m *MockRepositoriesService) EXPECT() *MockRepositoriesServiceMockRecorder 
 }
 
 // CreateStatus mocks base method.
-func (m *MockRepositoriesService) CreateStatus(ctx context.Context, owner, repo, ref string, status *github.RepoStatus) (*github.RepoStatus, *github.Response, error) {
+func (m *MockRepositoriesService) CreateStatus(ctx context.Context, owner, repo, ref string, status github.RepoStatus) (*github.RepoStatus, *github.Response, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CreateStatus", ctx, owner, repo, ref, status)
 	ret0, _ := ret[0].(*github.RepoStatus)
@@ -638,22 +528,6 @@ func (mr *MockRepositoriesServiceMockRecorder) Get(ctx, owner, repo any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockRepositoriesService)(nil).Get), ctx, owner, repo)
 }
 
-// GetBranch mocks base method.
-func (m *MockRepositoriesService) GetBranch(ctx context.Context, owner, repo, branch string, followRedirects bool) (*github.Branch, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetBranch", ctx, owner, repo, branch, followRedirects)
-	ret0, _ := ret[0].(*github.Branch)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// GetBranch indicates an expected call of GetBranch.
-func (mr *MockRepositoriesServiceMockRecorder) GetBranch(ctx, owner, repo, branch, followRedirects any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBranch", reflect.TypeOf((*MockRepositoriesService)(nil).GetBranch), ctx, owner, repo, branch, followRedirects)
-}
-
 // GetCombinedStatus mocks base method.
 func (m *MockRepositoriesService) GetCombinedStatus(ctx context.Context, owner, repo, ref string, opts *github.ListOptions) (*github.CombinedStatus, *github.Response, error) {
 	m.ctrl.T.Helper()
@@ -668,38 +542,6 @@ func (m *MockRepositoriesService) GetCombinedStatus(ctx context.Context, owner, 
 func (mr *MockRepositoriesServiceMockRecorder) GetCombinedStatus(ctx, owner, repo, ref, opts any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCombinedStatus", reflect.TypeOf((*MockRepositoriesService)(nil).GetCombinedStatus), ctx, owner, repo, ref, opts)
-}
-
-// ListBranches mocks base method.
-func (m *MockRepositoriesService) ListBranches(ctx context.Context, owner, repo string, opts *github.BranchListOptions) ([]*github.Branch, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListBranches", ctx, owner, repo, opts)
-	ret0, _ := ret[0].([]*github.Branch)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// ListBranches indicates an expected call of ListBranches.
-func (mr *MockRepositoriesServiceMockRecorder) ListBranches(ctx, owner, repo, opts any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListBranches", reflect.TypeOf((*MockRepositoriesService)(nil).ListBranches), ctx, owner, repo, opts)
-}
-
-// ListStatuses mocks base method.
-func (m *MockRepositoriesService) ListStatuses(ctx context.Context, owner, repo, ref string, opts *github.ListOptions) ([]*github.RepoStatus, *github.Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListStatuses", ctx, owner, repo, ref, opts)
-	ret0, _ := ret[0].([]*github.RepoStatus)
-	ret1, _ := ret[1].(*github.Response)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
-}
-
-// ListStatuses indicates an expected call of ListStatuses.
-func (mr *MockRepositoriesServiceMockRecorder) ListStatuses(ctx, owner, repo, ref, opts any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListStatuses", reflect.TypeOf((*MockRepositoriesService)(nil).ListStatuses), ctx, owner, repo, ref, opts)
 }
 
 // ListTeams mocks base method.
