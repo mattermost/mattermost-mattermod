@@ -319,9 +319,13 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 	if err != nil {
 		return "", err
 	}
-	repoFolder := filepath.Join(s.Config.RepoFolder, pr.RepoName)
+	reposRoot, err := filepath.Abs(s.Config.RepoFolder)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve the repository folder: %w", err)
+	}
+	repoFolder := filepath.Join(reposRoot, pr.RepoName)
 	if !strings.EqualFold(owner, s.Config.Org) {
-		repoFolder = filepath.Join(s.Config.RepoFolder, owner, pr.RepoName)
+		repoFolder = filepath.Join(reposRoot, owner, pr.RepoName)
 	}
 	token, err := app.repoToken(ctx, pr.RepoName)
 	if err != nil {
@@ -333,7 +337,8 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 	repoURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, pr.RepoName)
 
 	if _, err = os.Stat(repoFolder); os.IsNotExist(err) {
-		if err = runCommand(exec.CommandContext(ctx, "git", "clone", repoURL, repoFolder), s.Config.RepoFolder, authEnv); err != nil {
+		if err = runCommand(exec.CommandContext(ctx, "git", "clone", repoURL, repoFolder), reposRoot, authEnv); err != nil {
+			removeCheckout(repoFolder)
 			return "", fmt.Errorf("error while cloning repo %s/%s: %w", owner, pr.RepoName, err)
 		}
 	}
@@ -346,7 +351,7 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 	cmd := exec.CommandContext(ctx, cherryPickScript, releaseBranch, strconv.Itoa(pr.Number), pr.MergeCommitSHA, pr.Ref)
 	cmd.Dir = repoFolder
 	cmd.Env = authEnv
-	killProcessGroupOnCancel(cmd)
+	stopProcessGroupOnCancel(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		mlog.Error("cmd.Run() failed",
@@ -355,7 +360,11 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 			mlog.String("repo", pr.RepoName),
 			mlog.Int("PR", pr.Number),
 		)
-		if err2 := returnToMaster(repoFolder, localEnv); err2 != nil {
+		if ctx.Err() != nil {
+			// A killed git can leave lock files behind that break every later run on this checkout.
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			removeCheckout(repoFolder)
+		} else if err2 := returnToMaster(repoFolder, localEnv); err2 != nil {
 			mlog.Error("Failed to return to master", mlog.Err(err2))
 		}
 		return string(out), err
@@ -412,7 +421,7 @@ func (s *Server) createCherryPickPR(ctx context.Context, owner string, pr *model
 
 func (s *Server) getAssignee(ctx context.Context, newPRNumber int, pr *model.PullRequest) string {
 	var assignee string
-	if s.IsOrgMember(pr.Username) {
+	if s.IsOrgMember(pr.Username) && !s.githubApps.isBot(pr.Username) {
 		// He/She can review the PR herself/himself
 		assignee = pr.Username
 	} else {
@@ -564,14 +573,22 @@ func gitEnv(token string) []string {
 	return env
 }
 
-// killProcessGroupOnCancel makes a canceled context kill cmd and every process it started,
-// so a git process the script spawned cannot outlive the job holding the token.
-func killProcessGroupOnCancel(cmd *exec.Cmd) {
+// stopProcessGroupOnCancel makes a canceled context stop cmd and every process it started, so a
+// git process the script spawned cannot outlive the job holding the token. SIGTERM lets git
+// remove its lock files; whatever is still running after WaitDelay is killed.
+func stopProcessGroupOnCancel(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 10 * time.Second
+}
+
+// removeCheckout deletes a checkout that may be left unusable, so the next run clones it again.
+func removeCheckout(dir string) {
+	if err := os.RemoveAll(dir); err != nil {
+		mlog.Error("Failed to remove the repository checkout", mlog.String("dir", dir), mlog.Err(err))
+	}
 }
 
 func runCommand(cmd *exec.Cmd, dir string, env []string) error {

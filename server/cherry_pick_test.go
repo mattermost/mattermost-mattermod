@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 	"github.com/stretchr/testify/assert"
@@ -369,6 +370,51 @@ func TestDoCherryPickFailsWithoutReportedBranch(t *testing.T) {
 	out, err = exec.Command("git", "-C", repoDir, "config", "--get", "remote.upstream.url").Output()
 	require.NoError(t, err)
 	assert.Equal(t, "https://github.com/mattermosttest/repo-name.git\n", string(out))
+}
+
+func TestDoCherryPickRemovesCheckoutAfterTimeout(t *testing.T) {
+	tempDir := t.TempDir()
+	repoDir := filepath.Join(tempDir, "repos", "repo-name")
+	require.NoError(t, os.MkdirAll(repoDir, 0755))
+	out, err := exec.Command("git", "-C", repoDir, "init", "-q").CombinedOutput()
+	require.NoError(t, err, string(out))
+	out, err = exec.Command("git", "-C", repoDir, "remote", "add", "origin", "https://github.com/mattermost/repo-name.git").CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	scriptsFolder := filepath.Join(tempDir, "scripts")
+	require.NoError(t, os.MkdirAll(scriptsFolder, 0755))
+	// #nosec G306 -- the test script must be executable because doCherryPick runs it directly.
+	require.NoError(t, os.WriteFile(filepath.Join(scriptsFolder, "cherry-pick.sh"), []byte("#!/usr/bin/env bash\nsleep 30\n"), 0755))
+
+	s := Server{
+		Config:     &Config{Org: "mattermost", RepoFolder: filepath.Join(tempDir, "repos"), ScriptsFolder: scriptsFolder},
+		githubApps: newTestGithubAppsMintingTokens(t, "mattermost", "mattermod[bot]"),
+	}
+	revoked := recordRevokedTokens()
+	pr := &model.PullRequest{RepoOwner: "mattermost", RepoName: "repo-name", Number: 123, MergeCommitSHA: "merge-sha", Ref: "branch"}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = s.doCherryPick(ctx, "release-5.28", nil, pr)
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 10*time.Second, "the script is stopped at the deadline")
+	assert.NoDirExists(t, repoDir)
+	assert.Equal(t, []string{"Bearer test-token-repo-name"}, *revoked)
+}
+
+func TestGetAssigneeForAppAuthoredPR(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	pr := &model.PullRequest{RepoOwner: "mattermost", RepoName: "repo", Number: 1, Username: "mattermod[bot]"}
+	prs := mocks.NewMockPullRequestsService(ctrl)
+	prs.EXPECT().ListReviews(gomock.Any(), pr.RepoOwner, pr.RepoName, pr.Number, nil).
+		Return([]*github.PullRequestReview{{User: &github.User{Login: new("reviewer")}}}, nil, nil)
+	s := &Server{
+		GithubClient: &GithubClient{PullRequests: prs},
+		githubApps:   newTestGithubAppsMintingTokens(t, "mattermost", "mattermod[bot]"),
+	}
+
+	assert.Equal(t, "reviewer", s.getAssignee(context.Background(), 2, pr))
 }
 
 func TestDoCherryPickRejectsInvalidTarget(t *testing.T) {
