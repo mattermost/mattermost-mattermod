@@ -403,6 +403,22 @@ func TestDoCherryPickRemovesCheckoutAfterTimeout(t *testing.T) {
 	assert.Equal(t, []string{"Bearer test-token-repo-name"}, *revoked)
 }
 
+func TestCleanUpCanceledScriptBeforeStart(t *testing.T) {
+	repoDir := filepath.Join(t.TempDir(), "repo-name")
+	require.NoError(t, os.MkdirAll(repoDir, 0755))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cmd := exec.CommandContext(ctx, "true")
+	stopProcessGroupOnCancel(cmd)
+	_, err := cmd.CombinedOutput()
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, cmd.Process)
+
+	assert.NotPanics(t, func() { cleanUpCanceledScript(cmd, repoDir) })
+	assert.NoDirExists(t, repoDir)
+}
+
 func TestGetAssigneeForAppAuthoredPR(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	pr := &model.PullRequest{RepoOwner: "mattermost", RepoName: "repo", Number: 1, Username: "mattermod[bot]"}

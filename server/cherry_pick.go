@@ -361,9 +361,7 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 			mlog.Int("PR", pr.Number),
 		)
 		if ctx.Err() != nil {
-			// A killed git can leave lock files behind that break every later run on this checkout.
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			removeCheckout(repoFolder)
+			cleanUpCanceledScript(cmd, repoFolder)
 		} else if err2 := returnToMaster(repoFolder, localEnv); err2 != nil {
 			mlog.Error("Failed to return to master", mlog.Err(err2))
 		}
@@ -582,6 +580,16 @@ func stopProcessGroupOnCancel(cmd *exec.Cmd) {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = 10 * time.Second
+}
+
+// cleanUpCanceledScript kills what is left of a script stopped by its deadline and removes the
+// checkout, since a killed git can leave lock files behind that break every later run on it.
+// cmd.Process is nil when the deadline passed before the script started.
+func cleanUpCanceledScript(cmd *exec.Cmd, repoFolder string) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	removeCheckout(repoFolder)
 }
 
 // removeCheckout deletes a checkout that may be left unusable, so the next run clones it again.
