@@ -71,6 +71,7 @@ func TestWithRecovery(t *testing.T) {
 		_, err := io.Copy(io.Discard, resp.Body)
 		require.NoError(t, err)
 	}
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode)
 }
 
 func TestWithDurationMiddleware(t *testing.T) {

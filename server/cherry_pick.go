@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -66,6 +67,15 @@ func (s *Server) listenCherryPickRequests() {
 		func() {
 			ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout*10*time.Second)
 			defer cancel()
+			defer func() {
+				if x := recover(); x != nil {
+					mlog.Error("recovered from a panic while cherry picking",
+						mlog.Int("PR", job.pr.Number),
+						mlog.String("Repo", job.pr.RepoName),
+						mlog.Any("error", x),
+						mlog.String("stack", string(debug.Stack())))
+				}
+			}()
 			pr := job.pr
 			cmdOut, err := s.doCherryPick(ctx, strings.TrimSpace(job.version), job.milestone, pr)
 			if err != nil {
@@ -344,8 +354,10 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 		s.addMilestone(ctx, newPRNumber, pr, milestoneNumber)
 	}
 	s.updateCherryPickLabels(ctx, newPRNumber, pr)
-	s.addReviewers(ctx, newPRNumber, pr, []string{assignee})
-	s.addAssignee(ctx, newPRNumber, pr, []string{assignee})
+	if assignee != "" {
+		s.addReviewers(ctx, newPRNumber, pr, []string{assignee})
+		s.addAssignee(ctx, newPRNumber, pr, []string{assignee})
+	}
 	err = returnToMaster(ctx, repoFolder)
 	if err != nil {
 		mlog.Error("Failed to return to master", mlog.Err(err))
@@ -368,8 +380,18 @@ func (s *Server) getAssignee(ctx context.Context, newPRNumber int, pr *model.Pul
 			return ""
 		}
 
-		randomReviewer := rand.Intn(len(reviewersFromPR) - 1) // nolint
-		assignee = reviewersFromPR[randomReviewer].User.GetLogin()
+		var reviewers []string
+		for _, review := range reviewersFromPR {
+			if login := review.GetUser().GetLogin(); login != "" {
+				reviewers = append(reviewers, login)
+			}
+		}
+		if len(reviewers) == 0 {
+			mlog.Info("There are no reviewers on the original PR to pick from", mlog.Int("PR", pr.Number), mlog.String("Repo", pr.RepoName))
+			return ""
+		}
+
+		assignee = reviewers[rand.Intn(len(reviewers))] // nolint
 	}
 
 	return assignee

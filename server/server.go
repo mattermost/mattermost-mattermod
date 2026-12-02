@@ -155,6 +155,7 @@ func (s *Server) withRecovery(next http.Handler) http.Handler {
 					mlog.String("url", r.URL.String()),
 					mlog.Any("error", x),
 					mlog.String("stack", string(debug.Stack())))
+				http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			}
 		}()
 		next.ServeHTTP(w, r)

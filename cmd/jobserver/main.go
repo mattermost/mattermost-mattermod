@@ -22,15 +22,23 @@ func main() {
 	flag.StringVar(&configFile, "config", "config-mattermod.json", "")
 	flag.Parse()
 
+	if err := run(configFile); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run(configFile string) error {
 	config, err := server.GetConfig(configFile)
 	if err != nil {
 		mlog.Error("Unable to load Job Server config", mlog.Err(err), mlog.String("file", configFile))
-		os.Exit(1)
+		return err
 	}
-	if err = server.SetupLogging(config); err != nil {
+	logger, err := server.SetupLogging(config)
+	if err != nil {
 		mlog.Error("Unable to configure logging", mlog.Err(err))
-		os.Exit(1) // nolint
+		return err
 	}
+	defer func() { _ = logger.Shutdown() }()
 
 	// Metrics system
 	metricsProvider := metrics.NewPrometheusProvider()
@@ -42,7 +50,7 @@ func main() {
 	s, err := server.New(config, metricsProvider)
 	if err != nil {
 		mlog.Error("Unable to start Job Server", mlog.Err(err))
-		os.Exit(1) // nolint
+		return err
 	}
 
 	mlog.Info("Starting Job Server")
@@ -83,15 +91,13 @@ func main() {
 
 	c.Start()
 
-	defer func() {
-		mlog.Info("Stopping Job Server")
-
-		c.Stop()
-	}()
-
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGINT, syscall.SIGTERM)
 
 	<-sig
+	mlog.Info("Stopping Job Server")
+
+	c.Stop()
 	mlog.Info("Stopped Job Server")
+	return nil
 }

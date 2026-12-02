@@ -56,25 +56,27 @@ func findDir(dir string) string {
 	return "./"
 }
 
-func SetupLogging(c *Config) error {
+// SetupLogging installs the configured logger as the global logger. Records are
+// written asynchronously, so callers must Shutdown the returned logger before exiting.
+func SetupLogging(c *Config) (*mlog.Logger, error) {
 	cfg, err := loggerConfiguration(c)
 	if err != nil {
-		return fmt.Errorf("could not configure logger: %w", err)
+		return nil, fmt.Errorf("could not configure logger: %w", err)
 	}
 
 	logger, err := mlog.NewLogger()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if err := logger.ConfigureTargets(cfg, nil); err != nil {
-		return fmt.Errorf("could not configure config targets: %w", err)
+		return nil, fmt.Errorf("could not configure config targets: %w", err)
 	}
 
 	logger.RedirectStdLog(mlog.LvlStdLog)
 	mlog.InitGlobalLogger(logger)
 
-	return nil
+	return logger, nil
 }
 
 func loggerConfiguration(c *Config) (mlog.LoggerConfiguration, error) {
