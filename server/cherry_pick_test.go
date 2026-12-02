@@ -240,21 +240,35 @@ func TestDoCherryPickPassesSourceBranch(t *testing.T) {
 	tempDir := t.TempDir()
 	repoName := "repo-name"
 	repoFolder := filepath.Join(tempDir, "repos")
-	require.NoError(t, os.MkdirAll(filepath.Join(repoFolder, repoName), 0755))
+	repoDir := filepath.Join(repoFolder, repoName)
+	require.NoError(t, os.MkdirAll(repoDir, 0755))
+	// A checkout cloned over SSH from the old fork, which doCherryPick must convert.
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"remote", "add", "origin", "git@github.com:mattermost-build/repo-name.git"},
+		{"remote", "add", "upstream", "git@github.com:mattermost/repo-name.git"},
+	} {
+		out, err := exec.Command("git", append([]string{"-C", repoDir}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
 	scriptsFolder := filepath.Join(tempDir, "scripts")
 	require.NoError(t, os.MkdirAll(scriptsFolder, 0755))
 
 	argsFile := filepath.Join(tempDir, "args")
+	tokenFile := filepath.Join(tempDir, "token")
 	t.Setenv("CHERRY_PICK_ARGS_FILE", argsFile)
+	t.Setenv("CHERRY_PICK_TOKEN_FILE", tokenFile)
 	script := `#!/usr/bin/env bash
 printf "%s\n" "$@" > "$CHERRY_PICK_ARGS_FILE"
-echo "https://github.com/mattermost/repo-name/pull/456"
+printf "%s" "$MATTERMOD_GIT_TOKEN" > "$CHERRY_PICK_TOKEN_FILE"
+echo "cherry-pick-branch: automated-cherry-pick-of-feature-shared-branch-release-5.28"
 `
 	// #nosec G306 -- the test script must be executable because doCherryPick runs it directly.
 	require.NoError(t, os.WriteFile(filepath.Join(scriptsFolder, "cherry-pick.sh"), []byte(script), 0755))
 
 	s := Server{
 		Config: &Config{
+			Org:           "mattermost",
 			RepoFolder:    repoFolder,
 			ScriptsFolder: scriptsFolder,
 		},
@@ -262,7 +276,9 @@ echo "https://github.com/mattermost/repo-name/pull/456"
 			"org-member",
 		},
 		GithubClient: &GithubClient{},
+		githubApps:   newTestGithubAppsMintingTokens(t, "mattermost", "mattermod[bot]"),
 	}
+	revoked := recordRevokedTokens()
 
 	pr := &model.PullRequest{
 		RepoOwner:      "mattermost",
@@ -282,6 +298,12 @@ echo "https://github.com/mattermost/repo-name/pull/456"
 	s.GithubClient.Issues = is
 
 	prs := mocks.NewMockPullRequestsService(ctrl)
+	prs.EXPECT().Create(gomock.AssignableToTypeOf(ctxInterface), "mattermost", pr.RepoName, github.CreatePullRequest{
+		Title: new("Automated cherry pick of #123"),
+		Head:  "automated-cherry-pick-of-feature-shared-branch-release-5.28",
+		Base:  "release-5.28",
+		Body:  new("Cherry pick of #123 on release-5.28.\n\n/cc @org-member\n\n```release-note\nNONE\n```\n"),
+	}).Return(&github.PullRequest{Number: new(456)}, nil, nil)
 	prs.EXPECT().RequestReviewers(gomock.AssignableToTypeOf(ctxInterface), pr.RepoOwner, pr.RepoName, 456, github.ReviewersRequest{Reviewers: []string{"org-member"}}).Return(nil, nil, nil)
 	s.GithubClient.PullRequests = prs
 
@@ -292,6 +314,60 @@ echo "https://github.com/mattermost/repo-name/pull/456"
 	args, err := os.ReadFile(argsFile)
 	require.NoError(t, err)
 	assert.Equal(t, "upstream/release-5.28\n123\nmerge-sha\nfeature/shared-branch\n", string(args))
+
+	token, err := os.ReadFile(tokenFile)
+	require.NoError(t, err)
+	assert.Equal(t, "test-token-repo-name", string(token))
+	assert.Equal(t, []string{"Bearer test-token-repo-name"}, *revoked)
+
+	for key, want := range map[string]string{
+		"remote.origin.url":   "https://github.com/mattermost/repo-name.git",
+		"remote.upstream.url": "https://github.com/mattermost/repo-name.git",
+		"user.name":           "mattermod[bot]",
+		"user.email":          "1+mattermod[bot]@users.noreply.github.com",
+	} {
+		out, err := exec.Command("git", "-C", repoDir, "config", "--local", key).Output()
+		require.NoError(t, err, key)
+		assert.Equal(t, want, strings.TrimSpace(string(out)), key)
+	}
+}
+
+func TestDoCherryPickFailsWithoutReportedBranch(t *testing.T) {
+	tempDir := t.TempDir()
+	repoDir := filepath.Join(tempDir, "repos", "repo-name")
+	require.NoError(t, os.MkdirAll(repoDir, 0755))
+	out, err := exec.Command("git", "-C", repoDir, "init", "-q").CombinedOutput()
+	require.NoError(t, err, string(out))
+	out, err = exec.Command("git", "-C", repoDir, "remote", "add", "origin", "https://github.com/mattermost/repo-name.git").CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	scriptsFolder := filepath.Join(tempDir, "scripts")
+	require.NoError(t, os.MkdirAll(scriptsFolder, 0755))
+	// #nosec G306 -- the test script must be executable because doCherryPick runs it directly.
+	require.NoError(t, os.WriteFile(filepath.Join(scriptsFolder, "cherry-pick.sh"), []byte("#!/usr/bin/env bash\necho pushed\n"), 0755))
+
+	s := Server{
+		Config:       &Config{Org: "mattermost", RepoFolder: filepath.Join(tempDir, "repos"), ScriptsFolder: scriptsFolder},
+		GithubClient: &GithubClient{},
+		githubApps:   newTestGithubAppsMintingTokens(t, "mattermost", "mattermod[bot]"),
+	}
+	revoked := recordRevokedTokens()
+	pr := &model.PullRequest{RepoOwner: "mattermost", RepoName: "repo-name", Number: 123, MergeCommitSHA: "merge-sha", Ref: "branch"}
+
+	cmdOutput, err := s.doCherryPick(context.Background(), "release-5.28", nil, pr)
+	require.ErrorContains(t, err, "did not report the pushed branch")
+	assert.Empty(t, cmdOutput)
+	assert.Equal(t, []string{"Bearer test-token-repo-name"}, *revoked, "a failed run revokes its token too")
+}
+
+func TestGitCredentialEnv(t *testing.T) {
+	cmd := exec.Command("git", "credential", "fill")
+	cmd.Env = append(os.Environ(), gitCredentialEnv("secret-token")...)
+	cmd.Stdin = strings.NewReader("protocol=https\nhost=github.com\n\n")
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "username=x-access-token\n")
+	assert.Contains(t, string(out), "password=secret-token\n")
 }
 
 func TestCherryPickScriptNamesBranchFromSourceAndTarget(t *testing.T) {
@@ -304,8 +380,6 @@ func TestCherryPickScriptNamesBranchFromSourceAndTarget(t *testing.T) {
 	pushArgsFile := filepath.Join(tempDir, "push-args")
 	t.Setenv("FAKE_REPO_ROOT", repoRoot)
 	t.Setenv("GIT_PUSH_ARGS_FILE", pushArgsFile)
-	t.Setenv("GITHUB_USER", "mattermod")
-	t.Setenv("ORIGINAL_AUTHOR", "author")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	fakeGit := `#!/usr/bin/env bash
@@ -332,7 +406,6 @@ case "$1" in
 esac
 `
 	writeExecutableTestFile(t, filepath.Join(binDir, "git"), fakeGit)
-	writeExecutableTestFile(t, filepath.Join(binDir, "hub"), "#!/usr/bin/env bash\nexit 0\n")
 
 	cmd := exec.Command(
 		"bash",
@@ -344,6 +417,7 @@ esac
 	)
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
+	assert.Contains(t, string(out), "\ncherry-pick-branch: automated-cherry-pick-of-my-branch-release-11.7\n")
 
 	pushArgs, err := os.ReadFile(pushArgsFile)
 	require.NoError(t, err)
@@ -364,7 +438,6 @@ func TestCherryPickScriptRejectsEmptySourceBranch(t *testing.T) {
 	require.NoError(t, os.MkdirAll(repoRoot, 0700))
 
 	t.Setenv("FAKE_REPO_ROOT", repoRoot)
-	t.Setenv("GITHUB_USER", "mattermod")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	fakeGit := `#!/usr/bin/env bash
@@ -380,7 +453,6 @@ case "$1" in
 esac
 `
 	writeExecutableTestFile(t, filepath.Join(binDir, "git"), fakeGit)
-	writeExecutableTestFile(t, filepath.Join(binDir, "hub"), "#!/usr/bin/env bash\nexit 0\n")
 
 	cmd := exec.Command(
 		"bash",

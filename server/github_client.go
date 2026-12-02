@@ -7,12 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/die-net/lrucache"
 	"github.com/google/go-github/v93/github"
 	"github.com/m4ns0ur/httpcache"
-	"golang.org/x/oauth2"
 	"golang.org/x/time/rate"
 )
 
@@ -41,6 +41,7 @@ type OrganizationsService interface {
 }
 
 type PullRequestsService interface {
+	Create(ctx context.Context, owner, repo string, body github.CreatePullRequest) (*github.PullRequest, *github.Response, error)
 	Get(ctx context.Context, owner string, repo string, number int) (*github.PullRequest, *github.Response, error)
 	List(ctx context.Context, owner string, repo string, opts *github.PullRequestListOptions) ([]*github.PullRequest, *github.Response, error)
 	ListFiles(ctx context.Context, owner string, repo string, number int, opts *github.ListOptions) ([]*github.CommitFile, *github.Response, error)
@@ -77,16 +78,14 @@ type GithubClient struct {
 }
 
 // NewGithubClientWithLimiter returns a new Github client with the provided limit and burst tokens
-// that will be used by the rate limit transport.
-func NewGithubClientWithLimiter(accessToken string, limit rate.Limit, burstTokens int, metricsProvider MetricsProvider) (*GithubClient, error) {
+// that will be used by the rate limit transport. auth adds the credentials to each request.
+func NewGithubClientWithLimiter(auth http.RoundTripper, limit rate.Limit, burstTokens int, metricsProvider MetricsProvider) (*GithubClient, error) {
 	const (
 		lruCacheMaxSizeInBytes  = 1000 * 1000 * 1000 // 1GB
 		lruCacheMaxAgeInSeconds = 2629800            // 1 month
 	)
 
-	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: accessToken})
-	tc := oauth2.NewClient(context.Background(), ts)
-	limiterTransport := NewRateLimitTransport(limit, burstTokens, tc.Transport, metricsProvider)
+	limiterTransport := NewRateLimitTransport(limit, burstTokens, auth, metricsProvider)
 	httpCache := lrucache.New(lruCacheMaxSizeInBytes, lruCacheMaxAgeInSeconds)
 	httpCacheTransport := httpcache.NewTransport(httpCache)
 	httpCacheTransport.Transport = limiterTransport
@@ -110,12 +109,12 @@ func NewGithubClientWithLimiter(accessToken string, limit rate.Limit, burstToken
 
 // NewGithubClient returns a new Github client that will use a fixed 10 req/sec / 10 burst
 // tokens rate limiter configuration
-func NewGithubClient(accessToken string, limitTokens int, metrics MetricsProvider) (*GithubClient, error) {
+func NewGithubClient(auth http.RoundTripper, limitTokens int, metrics MetricsProvider) (*GithubClient, error) {
 	if limitTokens <= 0 {
 		return nil, errors.New("rate limit tokens for github client must be greater than 0")
 	}
 	limit := rate.Every(time.Second / time.Duration(limitTokens))
-	return NewGithubClientWithLimiter(accessToken, limit, limitTokens, metrics)
+	return NewGithubClientWithLimiter(auth, limit, limitTokens, metrics)
 }
 
 func (c *GithubClient) RateLimits(ctx context.Context) (*github.RateLimits, *github.Response, error) {

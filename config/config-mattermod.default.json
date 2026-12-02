@@ -1,17 +1,20 @@
 {
     "ListenAddress": "0.0.0.0:8080",
     "MattermodURL": "",
-    "GithubAccessToken": "",
+    "GithubApps": [
+        {
+            "Owner": "",
+            "ClientID": "",
+            "InstallationID": 0,
+            "PrivateKey": ""
+        }
+    ],
     "GitHubTokenReserve": 10,
-    "GithubUsername": "",
-    "GithubEmail": "",
     "GitConfigMergeRenameLimit": "15000",
-    "GithubAccessTokenCherryPick": "",
     "CherryPickAgentWebhookURL": "",
     "CherryPickAgentWebhookToken": "",
     "GithubWebhookSecret": "",
     "Org": "",
-    "Username": "",
 
     "DriverName": "mysql",
     "DataSource": "mattermod:mattermod@tcp(mysql:3306)/mattermod?parseTime=true&multiStatements=true",

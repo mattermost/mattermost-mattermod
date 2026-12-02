@@ -306,30 +306,38 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 	if s.Config.RepoFolder == "" {
 		return "", errors.New("path to folder containing local checkout of repositories is not set in the config")
 	}
-	repoFolder := filepath.Join(s.Config.RepoFolder, pr.RepoName)
-
-	if _, err = os.Stat(repoFolder); os.IsNotExist(err) {
-		err = cloneRepo(ctx, s.Config, pr.RepoName)
-		if err != nil {
-			return "", fmt.Errorf("error while cloning repo: %s, %v", s.Config.Org+"/"+pr.RepoName, err)
-		}
-	}
-
 	if s.Config.ScriptsFolder == "" {
 		return "", errors.New("path to folder containing the cherry-pick.sh script is not set in the config")
 	}
-	cherryPickScript := filepath.Join(s.Config.ScriptsFolder, "cherry-pick.sh")
+	repoFolder := filepath.Join(s.Config.RepoFolder, pr.RepoName)
 
+	owner := s.Config.Org
+	app, err := s.githubApps.installation(owner)
+	if err != nil {
+		return "", err
+	}
+	token, err := app.repoToken(ctx, pr.RepoName)
+	if err != nil {
+		return "", err
+	}
+	defer app.revokeToken(token)
+	gitEnv := gitCredentialEnv(token)
+	repoURL := fmt.Sprintf("https://github.com/%s/%s.git", owner, pr.RepoName)
+
+	if _, err = os.Stat(repoFolder); os.IsNotExist(err) {
+		if err = cloneRepo(ctx, s.Config.RepoFolder, repoURL, gitEnv); err != nil {
+			return "", fmt.Errorf("error while cloning repo %s/%s: %w", owner, pr.RepoName, err)
+		}
+	}
+	if err = configureRepo(ctx, repoFolder, repoURL, app, s.Config.GitConfigMergeRenameLimit); err != nil {
+		return "", fmt.Errorf("error while configuring repo %s/%s: %w", owner, pr.RepoName, err)
+	}
+
+	cherryPickScript := filepath.Join(s.Config.ScriptsFolder, "cherry-pick.sh")
 	releaseBranch := fmt.Sprintf("upstream/%s", version)
 	cmd := exec.Command(cherryPickScript, releaseBranch, strconv.Itoa(pr.Number), pr.MergeCommitSHA, pr.Ref)
 	cmd.Dir = repoFolder
-	cmd.Env = append(
-		os.Environ(),
-		os.Getenv("PATH"),
-		fmt.Sprintf("ORIGINAL_AUTHOR=%s", pr.Username),
-		fmt.Sprintf("GITHUB_USER=%s", s.Config.GithubUsername),
-		fmt.Sprintf("GITHUB_TOKEN=%s", s.Config.GithubAccessTokenCherryPick),
-	)
+	cmd.Env = append(append(os.Environ(), os.Getenv("PATH")), gitEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		mlog.Error("cmd.Run() failed",
@@ -344,10 +352,14 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 		}
 		return string(out), err
 	}
-	gitHubPR := regexp.MustCompile(`https://github.com/mattermost/.*/pull/[0-9]+`)
-	newPRURL := gitHubPR.FindString(string(out))
-	newPR := strings.Split(newPRURL, "/")
-	newPRNumber, _ := strconv.Atoi(newPR[len(newPR)-1])
+
+	newPRNumber, err := s.createCherryPickPR(ctx, owner, pr, version, string(out))
+	if err != nil {
+		if err2 := returnToMaster(ctx, repoFolder); err2 != nil {
+			mlog.Error("Failed to return to master", mlog.Err(err2))
+		}
+		return "", err
+	}
 	assignee := s.getAssignee(ctx, newPRNumber, pr)
 
 	if milestoneNumber != nil {
@@ -363,6 +375,28 @@ func (s *Server) doCherryPick(ctx context.Context, version string, milestoneNumb
 		mlog.Error("Failed to return to master", mlog.Err(err))
 	}
 	return "", nil
+}
+
+var cherryPickBranchRegex = regexp.MustCompile(`(?m)^cherry-pick-branch: (\S+)$`)
+
+func (s *Server) createCherryPickPR(ctx context.Context, owner string, pr *model.PullRequest, version, scriptOut string) (int, error) {
+	match := cherryPickBranchRegex.FindStringSubmatch(scriptOut)
+	if match == nil {
+		return 0, errors.New("cherry-pick.sh did not report the pushed branch")
+	}
+
+	title := fmt.Sprintf("Automated cherry pick of #%d", pr.Number)
+	body := fmt.Sprintf("Cherry pick of #%d on %s.\n\n/cc @%s\n\n```release-note\nNONE\n```\n", pr.Number, version, pr.Username)
+	newPR, _, err := s.GithubClient.PullRequests.Create(ctx, owner, pr.RepoName, github.CreatePullRequest{
+		Title: &title,
+		Head:  match[1],
+		Base:  version,
+		Body:  &body,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("failed to create the cherry pick PR: %w", err)
+	}
+	return newPR.GetNumber(), nil
 }
 
 func (s *Server) getAssignee(ctx context.Context, newPRNumber int, pr *model.PullRequest) string {
@@ -458,71 +492,52 @@ func returnToMaster(ctx context.Context, dir string) error {
 	return nil
 }
 
-func cloneRepo(ctx context.Context, cfg *Config, repoName string) error {
-	originSlug := cfg.GithubUsername + "/" + repoName
-	upstreamSlug := cfg.Org + "/" + repoName
+func cloneRepo(ctx context.Context, repoFolder, repoURL string, gitEnv []string) error {
+	return runCommand(exec.CommandContext(ctx, "git", "clone", repoURL), repoFolder, gitEnv...)
+}
 
-	// Clone repo
-	cmd := exec.CommandContext(ctx, "git", "clone", "git@github.com:"+originSlug+".git")
-	if err := runCommand(cmd, cfg.RepoFolder); err != nil {
-		return err
+// configureRepo points both remotes at repoURL over HTTPS and commits as the App bot.
+// It runs on every cherry-pick, so checkouts cloned over SSH from a fork are converted too.
+func configureRepo(ctx context.Context, dir, repoURL string, app *githubAppInstallation, renameLimit string) error {
+	settings := [][2]string{
+		{"user.name", app.botLogin},
+		{"user.email", app.botEmail},
 	}
-
-	// Set username and email.
-	cmd = exec.CommandContext(ctx, "git", "config", "user.name")
-	if out, err := runCommandWithOutput(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
-	} else if out == "" { // this means username is not set
-		cmd = exec.CommandContext(ctx, "git", "config", "user.name", cfg.GithubUsername)
-		if err = runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-			return err
+	if renameLimit != "" {
+		settings = append(settings, [2]string{"merge.renameLimit", renameLimit})
+	}
+	for _, setting := range settings {
+		if err := runCommand(exec.CommandContext(ctx, "git", "config", setting[0], setting[1]), dir); err != nil {
+			return fmt.Errorf("git config %s: %w", setting[0], err)
 		}
 	}
 
-	cmd = exec.CommandContext(ctx, "git", "config", "user.email")
-	if out, err := runCommandWithOutput(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
-	} else if out == "" { // this means email is not set
-		cmd = exec.CommandContext(ctx, "git", "config", "user.email", cfg.GithubEmail)
-		if err = runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-			return err
-		}
+	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "origin", repoURL), dir); err != nil {
+		return fmt.Errorf("git remote set-url origin: %w", err)
 	}
-
-	// Set git config merge.renameLimit
-	cmd = exec.CommandContext(ctx, "git", "config", "merge.renameLimit")
-	if out, err := runCommandWithOutput(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
-	} else if out == "" { // this means merge.renameLimit is not set
-		cmd = exec.CommandContext(ctx, "git", "config", "merge.renameLimit", cfg.GitConfigMergeRenameLimit)
-		if err = runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-			return err
-		}
-	}
-
-	// Set upstream
-	cmd = exec.CommandContext(ctx, "git", "remote", "add", "upstream", "git@github.com:"+upstreamSlug+".git")
-	if err := runCommand(cmd, filepath.Join(cfg.RepoFolder, repoName)); err != nil {
-		return err
+	if err := runCommand(exec.CommandContext(ctx, "git", "remote", "set-url", "upstream", repoURL), dir); err != nil {
+		return runCommand(exec.CommandContext(ctx, "git", "remote", "add", "upstream", repoURL), dir)
 	}
 	return nil
 }
 
-func runCommand(cmd *exec.Cmd, dir string) error {
-	cmd.Dir = dir
-	cmd.Env = append(
-		os.Environ(),
-		os.Getenv("PATH"),
-	)
-	return cmd.Run()
+// gitCredentialEnv makes git authenticate to github.com with token. The token stays in the
+// environment of the git processes and is never written to a file, a remote URL or a command line.
+func gitCredentialEnv(token string) []string {
+	return []string{
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_COUNT=2",
+		// An empty helper drops any helper configured elsewhere for github.com.
+		"GIT_CONFIG_KEY_0=credential.https://github.com.helper",
+		"GIT_CONFIG_VALUE_0=",
+		"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
+		`GIT_CONFIG_VALUE_1=!f() { if [ "$1" = get ]; then echo username=x-access-token; echo "password=$MATTERMOD_GIT_TOKEN"; fi; }; f`,
+		"MATTERMOD_GIT_TOKEN=" + token,
+	}
 }
 
-func runCommandWithOutput(cmd *exec.Cmd, dir string) (string, error) {
+func runCommand(cmd *exec.Cmd, dir string, env ...string) error {
 	cmd.Dir = dir
-	cmd.Env = append(
-		os.Environ(),
-		os.Getenv("PATH"),
-	)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	cmd.Env = append(append(os.Environ(), os.Getenv("PATH")), env...)
+	return cmd.Run()
 }

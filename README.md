@@ -101,15 +101,15 @@ $ ./scripts/cleanup.sh
 ```
 
 5. Now we need to populate `config-mattermod.json` with the right values.
-- Set `GithubAccessToken` and `GithubAccessTokenCherryPick` with your GitHub access token.
+- Add one `GithubApps` entry per organization mattermod works in: `Owner` (the organization), the App's `ClientID`, the `InstallationID` of the App in that organization, and the App's `PrivateKey` (PEM). `Org` must have an entry.
 - Set `GithubWebhookSecret` with the webhook secret.
-- Set `Org`, `GitHubUsername` correctly. For Mattermost staff, org should be `mattermosttest`.
+- Set `Org` correctly. For Mattermost staff, org should be `mattermosttest`.
 - `DataSource` should be updated with the DSN of the MYSQL Database
 - The rest of the config file should be updated based on the testing activity. For example if you want to test the spin up of a test server, then all `SetupSpinmintTag`, `SetupSpinmintMessage`, `SetupSpinmintDoneMessage`, `SetupSpinmintFailedMessage`, `DestroyedSpinmintMessage`, `DestroyedExpirationSpinmintMessage` should be updated, as well as `JenkinsCredentials` and `AWSCredentials`.
 
     For any other relevant config which is missing, please see https://github.com/mattermost/platform-private/blob/master/mattermod/config.json.
 
-6. For cherry-picking to work, [hub](https://github.com/github/hub) needs to be installed in the system, and the script from `hacks/cherry-pick.sh` should be placed at `/app/scripts/cherry-pick.sh`.
+6. For cherry-picking to work, `git` needs to be installed in the system, and the script from `hack/cherry-pick.sh` should be placed at `/app/scripts/cherry-pick.sh`. The App needs the Contents write permission on the repositories it cherry-picks to.
     Optionally, set `CherryPickAgentWebhookURL` and `CherryPickAgentWebhookToken` to a Cursor automation webhook and its bearer token. When `cherry-pick.sh` fails, the job is handed off to that webhook so an agent can complete the cherry-pick, instead of posting the error on the PR. If either value is unset or the webhook call fails, the error comment is posted as before.
 
 7. Start up Mattermod server.

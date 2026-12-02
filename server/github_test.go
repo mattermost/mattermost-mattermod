@@ -187,7 +187,7 @@ func TestCacheTransport(t *testing.T) {
 		metricsMock.EXPECT().IncreaseGithubCacheHits(gomock.Any(), gomock.Any()).AnyTimes()
 
 		// First request should return a non-cached request
-		ghClient, _ := server.NewGithubClient("testtoken", 10, metricsMock)
+		ghClient, _ := server.NewGithubClient(http.DefaultTransport, 10, metricsMock)
 		_, resp, err := ghClient.Git.GetRef(context.TODO(), "ownerTest", "repoTest", "refTest")
 		require.NoError(t, err)
 		require.Equal(t, "", resp.Header.Get("X-From-Cache"))
@@ -218,7 +218,7 @@ func TestCacheTransport(t *testing.T) {
 		)
 
 		// First request should return a non-cached request
-		ghClient, _ := server.NewGithubClient("testtoken", 10, metricsMock)
+		ghClient, _ := server.NewGithubClient(http.DefaultTransport, 10, metricsMock)
 		_, resp, err := ghClient.Git.GetRef(context.TODO(), "ownerTest", "repoTest", "refTest")
 		require.NoError(t, err)
 		require.Equal(t, "", resp.Header.Get("X-From-Cache"))
@@ -249,7 +249,7 @@ func TestCacheTransport(t *testing.T) {
 		)
 
 		// First request should return a non-cached request
-		ghClient, _ := server.NewGithubClient("testtoken", 10, metricsMock)
+		ghClient, _ := server.NewGithubClient(http.DefaultTransport, 10, metricsMock)
 		_, resp, err := ghClient.Git.GetRef(context.TODO(), "ownerTest", "repoTest", "refTest")
 		require.NoError(t, err)
 		require.Equal(t, "", resp.Header.Get("X-From-Cache"))
@@ -280,7 +280,7 @@ func TestCacheTransport(t *testing.T) {
 		)
 
 		// First request should return a non-cached request
-		ghClient, _ := server.NewGithubClient("testtoken", 10, metricsMock)
+		ghClient, _ := server.NewGithubClient(http.DefaultTransport, 10, metricsMock)
 		_, resp, err := ghClient.Git.GetRef(context.TODO(), "ownerTest", "repoTest", "refTest")
 		require.NoError(t, err)
 		require.Equal(t, "", resp.Header.Get("X-From-Cache"))
@@ -319,7 +319,7 @@ func TestRateLimitTransport(t *testing.T) {
 			},
 		)
 
-		ghClient, _ := server.NewGithubClient("testtoken", 1, metricsMock)
+		ghClient, _ := server.NewGithubClient(http.DefaultTransport, 1, metricsMock)
 		_, resp, err := ghClient.Git.GetRef(ctx, "ownerTest", "repoTest", "refTest")
 		require.NoError(t, err)
 		require.Equal(t, "", resp.Header.Get("X-From-Cache"))
@@ -339,7 +339,7 @@ func TestRateLimitTransport(t *testing.T) {
 			},
 		)
 
-		ghClient, err := server.NewGithubClientWithLimiter("testtoken", 0, 0, metricsMock)
+		ghClient, err := server.NewGithubClientWithLimiter(http.DefaultTransport, 0, 0, metricsMock)
 		require.NoError(t, err)
 		_, _, err = ghClient.Git.GetRef(context.TODO(), "ownerTest", "repoTest", "refTest")
 		require.Error(t, err)
@@ -370,7 +370,7 @@ func TestRateLimitTransport(t *testing.T) {
 			},
 		)
 
-		ghClient, _ := server.NewGithubClient("testtoken", 1, metricsMockRun)
+		ghClient, _ := server.NewGithubClient(http.DefaultTransport, 1, metricsMockRun)
 		_, _, err := ghClient.Git.GetRef(context.TODO(), "ownerTest", "repoTest", "refTest")
 		errResponse, ok := err.(*github.ErrorResponse)
 		require.True(t, ok)
@@ -414,7 +414,7 @@ func TestRateLimitTransport(t *testing.T) {
 		)
 
 		limit := rate.Every(time.Minute * 1)
-		ghClient, err := server.NewGithubClientWithLimiter("testtoken", limit, 1, metricsMock)
+		ghClient, err := server.NewGithubClientWithLimiter(http.DefaultTransport, limit, 1, metricsMock)
 		require.NoError(t, err)
 		opts := &github.ListMembersOptions{
 			ListOptions: github.ListOptions{},
@@ -440,7 +440,7 @@ func TestRateLimitTransport(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Microsecond)
 		defer cancel()
 		limit := rate.Every(time.Minute * 1)
-		ghClient, err := server.NewGithubClientWithLimiter("testtoken", limit, 10, metricsMock)
+		ghClient, err := server.NewGithubClientWithLimiter(http.DefaultTransport, limit, 10, metricsMock)
 		require.NoError(t, err)
 		_, _, err = ghClient.Git.GetRef(ctx, "ownerTest", "repoTest", "refTest")
 		require.Error(t, err)
@@ -463,7 +463,7 @@ func TestRateLimitTransport(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		limit := rate.Every(time.Millisecond * 100)
-		ghClient, err := server.NewGithubClientWithLimiter("testtoken", limit, 1, metricsMock)
+		ghClient, err := server.NewGithubClientWithLimiter(http.DefaultTransport, limit, 1, metricsMock)
 		require.NoError(t, err)
 		_, _, err = ghClient.Git.GetRef(ctx, "ownerTest", "repoTest", "refTest")
 		require.NoError(t, err)

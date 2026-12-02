@@ -97,7 +97,6 @@ func TestPRFromIssueHandler(t *testing.T) {
 		GithubClient: &GithubClient{},
 		Config: &Config{
 			IssueLabels: []LabelResponse{},
-			Username:    "mattermost",
 		},
 		Store: ss,
 	}
@@ -156,7 +155,6 @@ func TestPRFromIssueHandlerNoMilestone(t *testing.T) {
 		GithubClient: &GithubClient{},
 		Config: &Config{
 			IssueLabels: []LabelResponse{},
-			Username:    "mattermost",
 		},
 		Store: ss,
 	}
